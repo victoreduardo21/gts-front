@@ -12,7 +12,8 @@ import {
   CreditCard,
   Settings, 
   LogOut,
-  ShieldCheck
+  ShieldCheck,
+  Target
 } from 'lucide-react';
 
 interface LayoutProps {
@@ -27,6 +28,7 @@ export default function SistemaLayout({ children }: LayoutProps) {
     { nome: 'Clientes', rota: '/clientes', icone: <Users size={20} /> },
     { nome: 'Projetos', rota: '/projetos', icone: <FolderKanban size={20} /> },
     { nome: 'Mensalidades', rota: '/mensalidades', icone: <CreditCard size={20} /> },
+    { nome: 'Prospecção', rota: '/prospeccao', icone: <Target size={20} /> },
     { nome: 'Pipeline', rota: '/pipeline', icone: <Kanban size={20} /> },
     { nome: 'Agendamentos', rota: '/agendamentos', icone: <CalendarDays size={20} /> },
     { nome: 'Financeiro', rota: '/financeiro', icone: <DollarSign size={20} /> },
@@ -59,7 +61,7 @@ export default function SistemaLayout({ children }: LayoutProps) {
           {/* Itens do Menu */}
           <nav className="p-4 space-y-1.5 overflow-y-auto max-h-[calc(100vh-160px)]">
             {menuItens.map((item, index) => {
-              const isActive = pathname === item.rota;
+              const isActive = pathname === item.rota || pathname?.startsWith(`${item.rota}/`);
               return (
                 <Link
                   key={index}
