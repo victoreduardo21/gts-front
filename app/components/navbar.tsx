@@ -2,18 +2,19 @@
 import { ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { 
-  LayoutDashboard, 
-  Users, 
-  FolderKanban, 
-  DollarSign, 
-  Kanban, 
+import {
+  LayoutDashboard,
+  Users,
+  FolderKanban,
+  DollarSign,
+  Kanban,
   CalendarDays,
   CreditCard,
-  Settings, 
+  Settings,
   LogOut,
   ShieldCheck,
-  Target
+  Target,
+  MessageCircle,
 } from 'lucide-react';
 
 interface LayoutProps {
@@ -30,6 +31,7 @@ export default function SistemaLayout({ children }: LayoutProps) {
     { nome: 'Mensalidades', rota: '/mensalidades', icone: <CreditCard size={20} /> },
     { nome: 'Prospecção', rota: '/prospeccao', icone: <Target size={20} /> },
     { nome: 'Pipeline', rota: '/pipeline', icone: <Kanban size={20} /> },
+    { nome: 'WhatsApp', rota: '/whatsapp', icone: <MessageCircle size={20} /> },
     { nome: 'Agendamentos', rota: '/agendamentos', icone: <CalendarDays size={20} /> },
     { nome: 'Financeiro', rota: '/financeiro', icone: <DollarSign size={20} /> },
     { nome: 'Minha Conta', rota: '/configuracao', icone: <Settings size={20} /> },
@@ -45,10 +47,8 @@ export default function SistemaLayout({ children }: LayoutProps) {
 
   return (
     <div className="flex h-screen bg-gray-50 text-gray-900 overflow-hidden">
-      
       {/* SIDEBAR LATERAL */}
       <aside className="w-64 bg-slate-900 text-white flex flex-col justify-between border-r border-slate-800 shrink-0">
-        
         <div>
           {/* Topo da Sidebar - Logo */}
           <div className="p-6 flex items-center gap-2 border-b border-slate-800">
@@ -92,7 +92,6 @@ export default function SistemaLayout({ children }: LayoutProps) {
             <span>Sair do Sistema</span>
           </button>
         </div>
-
       </aside>
 
       {/* CONTEÚDO PRINCIPAL */}
@@ -113,7 +112,6 @@ export default function SistemaLayout({ children }: LayoutProps) {
           {children}
         </div>
       </main>
-
     </div>
   );
 }

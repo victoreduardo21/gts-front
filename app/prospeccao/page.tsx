@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Target,
   Upload,
@@ -18,6 +18,8 @@ import {
   MapPin,
   Briefcase,
   FileSpreadsheet,
+  Send,
+  CheckSquare,
 } from 'lucide-react';
 import Navbar from '../components/navbar';
 
@@ -79,6 +81,9 @@ interface Paginacao {
   totalPages: number;
 }
 
+const MENSAGEM_PADRAO =
+  'Olá! Tudo bem? Falo da GTS Conect. Vi o cadastro de *{empresa}* e gostaria de trocar uma rápida ideia sobre como podemos ajudar.';
+
 function formatarCnpj(cnpj: string) {
   const digits = (cnpj || '').replace(/\D/g, '').padStart(14, '0');
   return digits.replace(
@@ -120,7 +125,28 @@ function formatarMoeda(valor?: number) {
   });
 }
 
-function gerarLinkWhatsApp(lead: Lead) {
+function extrairPrimeiroSocio(socios?: string) {
+  if (!socios) return '—';
+  const primeiroBloco = socios.split(',')[0].trim();
+  const partes = primeiroBloco.split(' - ');
+  return partes.length > 1 ? partes.slice(1).join(' - ').trim() : primeiroBloco;
+}
+
+function montarMensagemPersonalizada(template: string, lead: Lead) {
+  const empresa = lead.nomeFantasia || lead.razaoSocial || 'sua empresa';
+  const razaoSocial = lead.razaoSocial || empresa;
+  const socio = extrairPrimeiroSocio(lead.socios);
+  const cidade = [lead.municipio, lead.uf].filter(Boolean).join(' - ') || 'sua região';
+
+  return template
+    .replace(/\{empresa\}/gi, empresa)
+    .replace(/\{razaoSocial\}/gi, razaoSocial)
+    .replace(/\{socio\}/gi, socio === '—' ? '' : socio)
+    .replace(/\{cidade\}/gi, cidade)
+    .trim();
+}
+
+function gerarLinkWhatsApp(lead: Lead, textoCustomizado?: string) {
   const primeiroTel = (lead.telefones && lead.telefones[0]) || '';
   let numeroLimpo = primeiroTel.replace(/\D/g, '');
   if (!numeroLimpo) return null;
@@ -129,19 +155,10 @@ function gerarLinkWhatsApp(lead: Lead) {
     numeroLimpo = `55${numeroLimpo}`;
   }
 
-  const empresaNome = lead.nomeFantasia || lead.razaoSocial || 'sua empresa';
-  const texto = encodeURIComponent(
-    `Olá! Tudo bem? Falo da GTS Conect. Vi o cadastro de *${empresaNome}* e gostaria de trocar uma rápida ideia sobre como podemos ajudar.`
-  );
+  const baseTexto = textoCustomizado && textoCustomizado.trim() ? textoCustomizado : MENSAGEM_PADRAO;
+  const mensagemFinal = montarMensagemPersonalizada(baseTexto, lead);
 
-  return `https://wa.me/${numeroLimpo}?text=${texto}`;
-}
-
-function extrairPrimeiroSocio(socios?: string) {
-  if (!socios) return '—';
-  const primeiroBloco = socios.split(',')[0].trim();
-  const partes = primeiroBloco.split(' - ');
-  return partes.length > 1 ? partes.slice(1).join(' - ').trim() : primeiroBloco;
+  return `https://wa.me/${numeroLimpo}?text=${encodeURIComponent(mensagemFinal)}`;
 }
 
 async function parseRespostaSegura<T>(res: Response): Promise<T> {
@@ -171,6 +188,15 @@ export default function ProspeccaoPage() {
 
   const [leads, setLeads] = useState<Lead[]>([]);
   const [leadSelecionado, setLeadSelecionado] = useState<Lead | null>(null);
+  const [idsSelecionados, setIdsSelecionados] = useState<string[]>([]);
+
+  // Modal de envio de mensagem em lote
+  const [modalMensagemAberto, setModalMensagemAberto] = useState(false);
+  const [textoMensagemLote, setTextoMensagemLote] = useState(MENSAGEM_PADRAO);
+  const [enviarAoPipelineJunto, setEnviarAoPipelineJunto] = useState(false);
+  const [enviandoLoteZap, setEnviandoLoteZap] = useState(false);
+  const [enviandoLotePipeline, setEnviandoLotePipeline] = useState(false);
+
   const [filtrosOpcoes, setFiltrosOpcoes] = useState<FiltrosResponse>({
     atividades: [],
     portes: [],
@@ -317,6 +343,36 @@ export default function ProspeccaoPage() {
     carregarLeads();
   }, [carregarLeads]);
 
+  const todosDaPaginaSelecionados = useMemo(() => {
+    if (leads.length === 0) return false;
+    return leads.every((lead) => idsSelecionados.includes(lead._id));
+  }, [leads, idsSelecionados]);
+
+  const leadsSelecionadosObj = useMemo(() => {
+    return leads.filter((lead) => idsSelecionados.includes(lead._id));
+  }, [leads, idsSelecionados]);
+
+  const selecionadosComTelefone = useMemo(() => {
+    return leadsSelecionadosObj.filter(
+      (lead) => Array.isArray(lead.telefones) && lead.telefones.some((t) => (t || '').replace(/\D/g, '').length >= 10)
+    );
+  }, [leadsSelecionadosObj]);
+
+  const toggleSelecionarLead = (id: string) => {
+    setIdsSelecionados((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelecionarTodosPagina = () => {
+    if (todosDaPaginaSelecionados) {
+      const idsPagina = new Set(leads.map((l) => l._id));
+      setIdsSelecionados((prev) => prev.filter((id) => !idsPagina.has(id)));
+    } else {
+      setIdsSelecionados((prev) => Array.from(new Set([...prev, ...leads.map((l) => l._id)])));
+    }
+  };
+
   const handleImportPlanilha = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -416,6 +472,131 @@ export default function ProspeccaoPage() {
     }
   };
 
+  const handleEnviarLotePipeline = async () => {
+    if (idsSelecionados.length === 0) return;
+
+    setEnviandoLotePipeline(true);
+    setFeedback(null);
+
+    try {
+      const res = await fetch(`${apiUrl}/api/leads/lote/enviar-pipeline`, {
+        method: 'POST',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          leadIds: idsSelecionados,
+          etapaInicial: 'Lead',
+        }),
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        window.location.href = '/';
+        return;
+      }
+
+      if (res.status === 404) {
+        for (const id of idsSelecionados) {
+          await fetch(`${apiUrl}/api/leads/${id}/enviar-pipeline`, {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({ etapaInicial: 'Lead' }),
+          });
+        }
+        setFeedback({
+          tipo: 'ok',
+          texto: `${idsSelecionados.length} empresa(s) enviada(s) para o Pipeline.`,
+        });
+        setIdsSelecionados([]);
+        await Promise.all([carregarFiltros(), carregarLeads()]);
+        return;
+      }
+
+      const data = await parseRespostaSegura<{
+        enviados?: number;
+        erro?: string;
+        error?: string;
+      }>(res);
+
+      if (!res.ok) {
+        throw new Error(data.erro || data.error || 'Erro ao enviar lote para o pipeline.');
+      }
+
+      setFeedback({
+        tipo: 'ok',
+        texto: `${data.enviados ?? idsSelecionados.length} empresa(s) enviada(s) para o Pipeline.`,
+      });
+      setIdsSelecionados([]);
+      await Promise.all([carregarFiltros(), carregarLeads()]);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao enviar lote para o pipeline.';
+      setFeedback({ tipo: 'erro', texto: msg });
+    } finally {
+      setEnviandoLotePipeline(false);
+    }
+  };
+
+  const abrirModalMensagemLote = () => {
+    if (idsSelecionados.length === 0) return;
+    setFeedback(null);
+    setModalMensagemAberto(true);
+  };
+
+  const handleConfirmarEnvioMensagemLote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!textoMensagemLote.trim() || idsSelecionados.length === 0) return;
+
+    setEnviandoLoteZap(true);
+    setFeedback(null);
+
+    try {
+      const res = await fetch(`${apiUrl}/api/leads/lote/whatsapp`, {
+        method: 'POST',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          leadIds: idsSelecionados,
+          mensagem: textoMensagemLote.trim(),
+          enviarPipeline: enviarAoPipelineJunto,
+        }),
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        window.location.href = '/';
+        return;
+      }
+
+      if (res.status === 404) {
+        throw new Error(
+          'Rota de envio pelo bot (/api/leads/lote/whatsapp) não encontrada no back-end.'
+        );
+      }
+
+      const data = await parseRespostaSegura<{
+        enviados?: number;
+        semTelefone?: number;
+        erro?: string;
+        error?: string;
+      }>(res);
+
+      if (!res.ok) {
+        throw new Error(data.erro || data.error || 'Erro ao disparar mensagens em lote.');
+      }
+
+      setModalMensagemAberto(false);
+      setIdsSelecionados([]);
+      setFeedback({
+        tipo: 'ok',
+        texto: `Enviado pelo sistema para ${data.enviados ?? selecionadosComTelefone.length} contato(s)${
+          data.semTelefone ? ` (${data.semTelefone} sem telefone)` : ''
+        }.`,
+      });
+      await Promise.all([carregarFiltros(), carregarLeads()]);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao disparar mensagens em lote.';
+      setFeedback({ tipo: 'erro', texto: msg });
+    } finally {
+      setEnviandoLoteZap(false);
+    }
+  };
+
   const limparFiltros = () => {
     setBusca('');
     setAtividade('TODAS');
@@ -440,6 +621,12 @@ export default function ProspeccaoPage() {
     return partes.length > 0 ? partes.join(' • ') : '—';
   };
 
+  const exemploPreview = useMemo(() => {
+    const baseLead = leadsSelecionadosObj[0] || leads[0];
+    if (!baseLead) return textoMensagemLote;
+    return montarMensagemPersonalizada(textoMensagemLote, baseLead);
+  }, [textoMensagemLote, leadsSelecionadosObj, leads]);
+
   return (
     <Navbar>
       <div className="w-full min-h-screen bg-gray-50 p-6 md:p-8">
@@ -453,7 +640,7 @@ export default function ProspeccaoPage() {
               <div>
                 <h1 className="text-xl font-bold text-gray-950">Base de Prospecção</h1>
                 <p className="text-xs text-gray-500">
-                  Filtre empresas por atividade, MEI ou região, chame no WhatsApp e envie para o Pipeline.
+                  Selecione empresas em lote para enviar mensagem ou mandar para o Pipeline.
                 </p>
               </div>
             </div>
@@ -495,6 +682,53 @@ export default function ProspeccaoPage() {
               }`}
             >
               {feedback.texto}
+            </div>
+          )}
+
+          {/* Barra de Ações em Lote quando há itens selecionados */}
+          {idsSelecionados.length > 0 && (
+            <div className="bg-white border border-blue-200 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-xs">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-gray-900">
+                <CheckSquare size={17} className="text-blue-600 shrink-0" />
+                <span>
+                  {idsSelecionados.length} empresa(s) selecionada(s)
+                </span>
+                <span className="text-xs font-medium text-gray-500">
+                  ({selecionadosComTelefone.length} com telefone)
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIdsSelecionados([])}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Limpar seleção
+                </button>
+
+                <button
+                  type="button"
+                  onClick={abrirModalMensagemLote}
+                  disabled={enviandoLoteZap || enviandoLotePipeline}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Send size={13} className="shrink-0" />
+                  <span>Enviar Mensagem</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleEnviarLotePipeline}
+                  disabled={enviandoLotePipeline || enviandoLoteZap}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <span>
+                    {enviandoLotePipeline ? 'Enviando...' : 'Enviar para o Pipeline'}
+                  </span>
+                  <ArrowRight size={13} className="shrink-0" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -685,6 +919,15 @@ export default function ProspeccaoPage() {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-gray-200 bg-gray-50 text-[11px] font-bold uppercase tracking-wider text-gray-500">
+                      <th className="py-3.5 pl-4 pr-2 w-10">
+                        <input
+                          type="checkbox"
+                          checked={todosDaPaginaSelecionados}
+                          onChange={toggleSelecionarTodosPagina}
+                          aria-label="Selecionar todos os leads da página"
+                          className="rounded border-gray-300 text-blue-600 cursor-pointer"
+                        />
+                      </th>
                       <th className="py-3.5 px-4">Empresa / CNPJ</th>
                       <th className="py-3.5 px-4">Atividade / Enquadramento</th>
                       <th className="py-3.5 px-4">Sócio / Cidade</th>
@@ -697,13 +940,29 @@ export default function ProspeccaoPage() {
                     {leads.map((lead) => {
                       const linkZap = gerarLinkWhatsApp(lead);
                       const emPipeline = lead.statusProspeccao === 'NO_PIPELINE';
+                      const selecionado = idsSelecionados.includes(lead._id);
 
                       return (
                         <tr
                           key={lead._id}
                           onClick={() => setLeadSelecionado(lead)}
-                          className="hover:bg-blue-50/30 transition-colors cursor-pointer"
+                          className={`transition-colors cursor-pointer ${
+                            selecionado ? 'bg-blue-50/50 hover:bg-blue-50/70' : 'hover:bg-blue-50/30'
+                          }`}
                         >
+                          <td
+                            onClick={(e) => e.stopPropagation()}
+                            className="py-3.5 pl-4 pr-2 align-top"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={selecionado}
+                              onChange={() => toggleSelecionarLead(lead._id)}
+                              aria-label={`Selecionar ${lead.nomeFantasia || lead.razaoSocial}`}
+                              className="rounded border-gray-300 text-blue-600 cursor-pointer"
+                            />
+                          </td>
+
                           <td className="py-3.5 px-4 align-top">
                             <div className="font-bold text-gray-900 flex items-center gap-1.5">
                               <Building2 size={14} className="text-blue-600 shrink-0" />
@@ -869,6 +1128,121 @@ export default function ProspeccaoPage() {
           </div>
         </div>
       </div>
+
+      {/* MODAL COMPACTO: MENSAGEM PARA ENVIO EM LOTE */}
+      {modalMensagemAberto && (
+        <div
+          onClick={() => !enviandoLoteZap && setModalMensagemAberto(false)}
+          className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+        >
+          <form
+            onSubmit={handleConfirmarEnvioMensagemLote}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-2xl border border-gray-200 shadow-2xl overflow-hidden flex flex-col text-xs"
+          >
+            <div className="flex items-start justify-between gap-2 px-4 py-3 border-b border-gray-100 bg-gray-50">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-gray-950 truncate">
+                  Envio em Lote ({idsSelecionados.length} selecionada(s))
+                </h2>
+                <p className="text-[11px] text-gray-500 mt-0.5">
+                  {selecionadosComTelefone.length} com telefone válido para disparo pelo sistema.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={enviandoLoteZap}
+                onClick={() => setModalMensagemAberto(false)}
+                className="p-1 hover:bg-gray-200 rounded-lg text-gray-500 hover:text-gray-700 cursor-pointer shrink-0"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-semibold text-gray-700">
+                    Mensagem
+                  </label>
+                  <div className="flex items-center gap-1 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setTextoMensagemLote((t) => `${t} {empresa}`)}
+                      className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium cursor-pointer"
+                    >
+                      {'{empresa}'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTextoMensagemLote((t) => `${t} {socio}`)}
+                      className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium cursor-pointer"
+                    >
+                      {'{socio}'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTextoMensagemLote((t) => `${t} {cidade}`)}
+                      className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium cursor-pointer"
+                    >
+                      {'{cidade}'}
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={3}
+                  required
+                  value={textoMensagemLote}
+                  onChange={(e) => setTextoMensagemLote(e.target.value)}
+                  placeholder="Digite a mensagem..."
+                  className="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-emerald-500 text-xs leading-relaxed resize-none"
+                />
+              </div>
+
+              <div className="bg-gray-50 border border-gray-200 rounded-xl p-2.5 space-y-1">
+                <span className="text-[10px] font-bold uppercase text-gray-400 block">
+                  Prévia
+                </span>
+                <p className="text-xs text-gray-800 whitespace-pre-line leading-snug">
+                  {exemploPreview}
+                </p>
+              </div>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={enviarAoPipelineJunto}
+                  onChange={(e) => setEnviarAoPipelineJunto(e.target.checked)}
+                  className="rounded border-gray-300 text-blue-600"
+                />
+                <span>Enviar também para o Pipeline</span>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-4 py-2.5 border-t border-gray-100 bg-gray-50">
+              <button
+                type="button"
+                disabled={enviandoLoteZap}
+                onClick={() => setModalMensagemAberto(false)}
+                className="px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-200/70 rounded-xl cursor-pointer"
+              >
+                Cancelar
+              </button>
+
+              <button
+                type="submit"
+                disabled={enviandoLoteZap || !textoMensagemLote.trim()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Send size={13} />
+                <span>{enviandoLoteZap ? 'Enviando...' : 'Enviar Mensagens'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* MODAL COMPACTO COM RODAPÉ FIXO E ROLAGEM INTERNA */}
       {leadSelecionado && (
