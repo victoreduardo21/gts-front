@@ -493,17 +493,39 @@ export default function ProspeccaoPage() {
         return;
       }
 
+      // Fallback caso o back-end ainda não tenha reiniciado com a rota /lote/enviar-pipeline
       if (res.status === 404) {
+        let enviadosFallback = 0;
+        let ultimoErro = '';
+
         for (const id of idsSelecionados) {
-          await fetch(`${apiUrl}/api/leads/${id}/enviar-pipeline`, {
+          const itemRes = await fetch(`${apiUrl}/api/leads/${id}/enviar-pipeline`, {
             method: 'POST',
             headers: getAuthHeaders(true),
             body: JSON.stringify({ etapaInicial: 'Lead' }),
           });
+
+          if (itemRes.status === 401 || itemRes.status === 403) {
+            window.location.href = '/';
+            return;
+          }
+
+          const itemData = await parseRespostaSegura<{ erro?: string; error?: string }>(itemRes);
+          if (!itemRes.ok) {
+            ultimoErro = itemData.erro || itemData.error || `Erro HTTP ${itemRes.status}`;
+            continue;
+          }
+
+          enviadosFallback += 1;
         }
+
+        if (enviadosFallback === 0) {
+          throw new Error(ultimoErro || 'Nenhum lead pôde ser enviado para o pipeline.');
+        }
+
         setFeedback({
           tipo: 'ok',
-          texto: `${idsSelecionados.length} empresa(s) enviada(s) para o Pipeline.`,
+          texto: `${enviadosFallback} de ${idsSelecionados.length} empresa(s) enviada(s) para o Pipeline.`,
         });
         setIdsSelecionados([]);
         await Promise.all([carregarFiltros(), carregarLeads()]);
@@ -512,6 +534,7 @@ export default function ProspeccaoPage() {
 
       const data = await parseRespostaSegura<{
         enviados?: number;
+        falhas?: number;
         erro?: string;
         error?: string;
       }>(res);
@@ -520,9 +543,12 @@ export default function ProspeccaoPage() {
         throw new Error(data.erro || data.error || 'Erro ao enviar lote para o pipeline.');
       }
 
+      const qtdEnviados = data.enviados ?? idsSelecionados.length;
+      const avisoFalhas = data.falhas ? ` (${data.falhas} não puderam ser processadas)` : '';
+
       setFeedback({
         tipo: 'ok',
-        texto: `${data.enviados ?? idsSelecionados.length} empresa(s) enviada(s) para o Pipeline.`,
+        texto: `${qtdEnviados} empresa(s) enviada(s) para o Pipeline${avisoFalhas}.`,
       });
       setIdsSelecionados([]);
       await Promise.all([carregarFiltros(), carregarLeads()]);
