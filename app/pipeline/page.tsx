@@ -63,7 +63,7 @@ export default function PipelineClientes() {
   const [clientes, setClientes] = useState<ClientePipeline[]>([]);
   const [carregando, setCarregando] = useState(true);
 
-  // Colunas (padrão + personalizadas + ordem)
+  // Colunas (padrão + personalizadas + ordem sincronizadas com o banco)
   const [colunasCustom, setColunasCustom] = useState<ColunaPipeline[]>([]);
   const [ordemColunasIds, setOrdemColunasIds] = useState<string[]>([]);
   const [modalColunaAberto, setModalColunaAberto] = useState(false);
@@ -110,12 +110,41 @@ export default function PipelineClientes() {
     };
   };
 
-  useEffect(() => {
+  const salvarConfigColunasNoBanco = async (
+    novasCustom: ColunaPipeline[],
+    novaOrdemIds: string[]
+  ) => {
+    try {
+      localStorage.setItem(STORAGE_COLUNAS_KEY, JSON.stringify(novasCustom));
+      localStorage.setItem(STORAGE_ORDEM_COLUNAS_KEY, JSON.stringify(novaOrdemIds));
+    } catch {
+      // ignora erro de storage
+    }
+
+    try {
+      await fetch(`${apiUrl}/api/leads/pipeline/colunas`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          colunasCustom: novasCustom,
+          ordemColunasIds: novaOrdemIds,
+        }),
+      });
+    } catch (err) {
+      console.error('Erro ao salvar colunas no banco de dados:', err);
+    }
+  };
+
+  const carregarConfigColunasDoBanco = async () => {
+    let cacheColunas: ColunaPipeline[] = [];
+    let cacheOrdem: string[] = [];
+
     try {
       const salvoColunas = localStorage.getItem(STORAGE_COLUNAS_KEY);
       if (salvoColunas) {
         const parsed = JSON.parse(salvoColunas);
         if (Array.isArray(parsed)) {
+          cacheColunas = parsed;
           setColunasCustom(parsed);
         }
       }
@@ -123,13 +152,50 @@ export default function PipelineClientes() {
       if (salvoOrdem) {
         const parsedOrdem = JSON.parse(salvoOrdem);
         if (Array.isArray(parsedOrdem)) {
+          cacheOrdem = parsedOrdem;
           setOrdemColunasIds(parsedOrdem);
         }
       }
     } catch {
       // ignora erro de storage
     }
-  }, []);
+
+    try {
+      const res = await fetch(`${apiUrl}/api/leads/pipeline/colunas`, {
+        headers: getAuthHeaders(),
+      });
+
+      if (res.ok) {
+        const dados = await res.json();
+        const colsBanco: ColunaPipeline[] = Array.isArray(dados.colunasCustom)
+          ? dados.colunasCustom
+          : [];
+        const ordemBanco: string[] = Array.isArray(dados.ordemColunasIds)
+          ? dados.ordemColunasIds
+          : [];
+
+        if (
+          colsBanco.length === 0 &&
+          ordemBanco.length === 0 &&
+          (cacheColunas.length > 0 || cacheOrdem.length > 0)
+        ) {
+          await salvarConfigColunasNoBanco(cacheColunas, cacheOrdem);
+          return;
+        }
+
+        setColunasCustom(colsBanco);
+        setOrdemColunasIds(ordemBanco);
+        try {
+          localStorage.setItem(STORAGE_COLUNAS_KEY, JSON.stringify(colsBanco));
+          localStorage.setItem(STORAGE_ORDEM_COLUNAS_KEY, JSON.stringify(ordemBanco));
+        } catch {
+          // ignora erro de storage
+        }
+      }
+    } catch (err) {
+      console.error('Erro ao carregar colunas do banco de dados:', err);
+    }
+  };
 
   const colunas = useMemo(() => {
     const idsPadrao = new Set(COLUNAS_PADRAO.map(c => c.id));
@@ -157,16 +223,6 @@ export default function PipelineClientes() {
 
     return ordenadas;
   }, [colunasCustom, ordemColunasIds]);
-
-  const salvarOrdemColunas = (novaLista: ColunaPipeline[]) => {
-    const ids = novaLista.map(c => c.id);
-    setOrdemColunasIds(ids);
-    try {
-      localStorage.setItem(STORAGE_ORDEM_COLUNAS_KEY, JSON.stringify(ids));
-    } catch {
-      // ignora erro de storage
-    }
-  };
 
   const empresasDisponiveis = useMemo(() => {
     const nomes = clientes
@@ -220,6 +276,7 @@ export default function PipelineClientes() {
   };
 
   useEffect(() => {
+    carregarConfigColunasDoBanco();
     carregarClientesPipeline();
   }, []);
 
@@ -283,7 +340,7 @@ export default function PipelineClientes() {
     }
   };
 
-  const handleDropColuna = (e: DragEvent<HTMLDivElement>, colunaAlvo: string) => {
+  const handleDropColuna = async (e: DragEvent<HTMLDivElement>, colunaAlvo: string) => {
     e.preventDefault();
     e.stopPropagation();
 
@@ -305,7 +362,10 @@ export default function PipelineClientes() {
 
       const [movida] = atual.splice(idxOrigem, 1);
       atual.splice(idxAlvo, 0, movida);
-      salvarOrdemColunas(atual);
+
+      const novaOrdemIds = atual.map(c => c.id);
+      setOrdemColunasIds(novaOrdemIds);
+      await salvarConfigColunasNoBanco(colunasCustom, novaOrdemIds);
       return;
     }
 
@@ -315,8 +375,8 @@ export default function PipelineClientes() {
     }
   };
 
-  // Criar nova coluna personalizada
-  const handleCriarColuna = (e: FormEvent) => {
+  // Criar nova coluna personalizada e salvar no banco
+  const handleCriarColuna = async (e: FormEvent) => {
     e.preventDefault();
     const tituloLimpo = novoTituloColuna.trim();
     if (!tituloLimpo) return;
@@ -347,25 +407,24 @@ export default function PipelineClientes() {
     };
 
     const atualizadas = [...colunasCustom, nova];
-    setColunasCustom(atualizadas);
-    try {
-      localStorage.setItem(STORAGE_COLUNAS_KEY, JSON.stringify(atualizadas));
-    } catch {
-      // ignora erro de storage
-    }
+    const novaOrdem = [...colunas.map(c => c.id), nova.id];
 
+    setColunasCustom(atualizadas);
+    setOrdemColunasIds(novaOrdem);
     setNovoTituloColuna('');
     setModalColunaAberto(false);
+
+    await salvarConfigColunasNoBanco(atualizadas, novaOrdem);
   };
 
-  const handleRemoverColunaCustom = (colunaId: string) => {
+  const handleRemoverColunaCustom = async (colunaId: string) => {
     const atualizadas = colunasCustom.filter(c => c.id !== colunaId);
+    const novaOrdem = ordemColunasIds.filter(id => id !== colunaId);
+
     setColunasCustom(atualizadas);
-    try {
-      localStorage.setItem(STORAGE_COLUNAS_KEY, JSON.stringify(atualizadas));
-    } catch {
-      // ignora erro de storage
-    }
+    setOrdemColunasIds(novaOrdem);
+
+    await salvarConfigColunasNoBanco(atualizadas, novaOrdem);
   };
 
   // 3. Cadastra novo lead (POST)
@@ -494,7 +553,10 @@ export default function PipelineClientes() {
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                onClick={carregarClientesPipeline}
+                onClick={() => {
+                  carregarConfigColunasDoBanco();
+                  carregarClientesPipeline();
+                }}
                 className="p-2.5 bg-white border border-gray-200 rounded-xl text-gray-600 hover:bg-gray-50 transition-colors shadow-sm cursor-pointer"
                 title="Atualizar Funil"
               >
