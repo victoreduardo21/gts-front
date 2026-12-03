@@ -1,9 +1,9 @@
 'use client';
-import { useState, useEffect, FormEvent } from 'react';
+import { useState, useEffect, useMemo, FormEvent, DragEvent } from 'react';
 import {
   Kanban, Users, Building2, Phone, Mail, DollarSign,
   ArrowRight, ArrowLeft, RefreshCw, ThumbsDown, Plus, X, UserPlus,
-  Pencil, Trash2, Edit3, Briefcase, MessageCircle
+  Pencil, Trash2, Edit3, Briefcase, MessageCircle, Search, Columns, GripVertical
 } from 'lucide-react';
 
 import Navbar from '../components/navbar';
@@ -15,7 +15,7 @@ interface ClientePipeline {
   telefone?: string;
   email?: string;
   valorEstimadoNegocio: number;
-  statusPipeline: 'Lead' | 'Negociacao' | 'Proposta' | 'Fechado' | 'Perdido';
+  statusPipeline: string;
   cnpj?: string;
   atividadePrincipal?: string;
   optanteMei?: string;
@@ -23,6 +23,25 @@ interface ClientePipeline {
   leadId?: string | null;
   contatoEnviadoEm?: string | null;
 }
+
+interface ColunaPipeline {
+  id: string;
+  titulo: string;
+  corBg: string;
+  corTexto: string;
+  custom?: boolean;
+}
+
+const COLUNAS_PADRAO: ColunaPipeline[] = [
+  { id: 'Lead', titulo: 'Contato Inicial / Lead', corBg: 'bg-slate-50 border-slate-200', corTexto: 'text-slate-800' },
+  { id: 'Negociacao', titulo: 'Em Negociação', corBg: 'bg-blue-50 border-blue-200', corTexto: 'text-blue-800' },
+  { id: 'Proposta', titulo: 'Proposta Enviada', corBg: 'bg-amber-50 border-amber-200', corTexto: 'text-amber-800' },
+  { id: 'Fechado', titulo: 'Contrato Fechado', corBg: 'bg-emerald-50 border-emerald-200', corTexto: 'text-emerald-800' },
+  { id: 'Perdido', titulo: 'Contrato Perdido', corBg: 'bg-rose-50 border-rose-200', corTexto: 'text-rose-800' }
+];
+
+const STORAGE_COLUNAS_KEY = 'gts_pipeline_colunas_custom_v1';
+const STORAGE_ORDEM_COLUNAS_KEY = 'gts_pipeline_ordem_colunas_v1';
 
 function gerarLinkWhatsAppCard(item: ClientePipeline) {
   let numeroLimpo = (item.telefone || '').replace(/\D/g, '');
@@ -44,6 +63,23 @@ export default function PipelineClientes() {
   const [clientes, setClientes] = useState<ClientePipeline[]>([]);
   const [carregando, setCarregando] = useState(true);
 
+  // Colunas (padrão + personalizadas + ordem)
+  const [colunasCustom, setColunasCustom] = useState<ColunaPipeline[]>([]);
+  const [ordemColunasIds, setOrdemColunasIds] = useState<string[]>([]);
+  const [modalColunaAberto, setModalColunaAberto] = useState(false);
+  const [novoTituloColuna, setNovoTituloColuna] = useState('');
+  const [novaCorColuna, setNovaCorColuna] = useState<'indigo' | 'purple' | 'cyan' | 'teal'>('indigo');
+
+  // Filtros de empresa / pesquisa
+  const [filtroEmpresa, setFiltroEmpresa] = useState('TODAS');
+  const [buscaGeral, setBuscaGeral] = useState('');
+
+  // Drag and Drop de Cards e de Colunas
+  const [tipoArraste, setTipoArraste] = useState<'card' | 'coluna' | null>(null);
+  const [cardArrastandoId, setCardArrastandoId] = useState<string | null>(null);
+  const [colunaArrastandoId, setColunaArrastandoId] = useState<string | null>(null);
+  const [colunaAlvoId, setColunaAlvoId] = useState<string | null>(null);
+
   // Modal de Criação de Novo Lead
   const [modalAberto, setModalAberto] = useState(false);
   const [nome, setNome] = useState('');
@@ -61,12 +97,11 @@ export default function PipelineClientes() {
   const [editTelefone, setEditTelefone] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editValorEstimado, setEditValorEstimado] = useState('');
-  const [editStatus, setEditStatus] = useState<ClientePipeline['statusPipeline']>('Lead');
+  const [editStatus, setEditStatus] = useState<string>('Lead');
   const [editAtividadePrincipal, setEditAtividadePrincipal] = useState('');
 
   const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
-  // Função auxiliar para obter o cabeçalho com Token JWT
   const getAuthHeaders = () => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     return {
@@ -75,13 +110,93 @@ export default function PipelineClientes() {
     };
   };
 
-  const colunas: { id: ClientePipeline['statusPipeline']; titulo: string; corBg: string; corTexto: string }[] = [
-    { id: 'Lead', titulo: 'Contato Inicial / Lead', corBg: 'bg-slate-50 border-slate-200', corTexto: 'text-slate-800' },
-    { id: 'Negociacao', titulo: 'Em Negociação', corBg: 'bg-blue-50 border-blue-200', corTexto: 'text-blue-800' },
-    { id: 'Proposta', titulo: 'Proposta Enviada', corBg: 'bg-amber-50 border-amber-200', corTexto: 'text-amber-800' },
-    { id: 'Fechado', titulo: 'Contrato Fechado', corBg: 'bg-emerald-50 border-emerald-200', corTexto: 'text-emerald-800' },
-    { id: 'Perdido', titulo: 'Contrato Perdido', corBg: 'bg-rose-50 border-rose-200', corTexto: 'text-rose-800' }
-  ];
+  useEffect(() => {
+    try {
+      const salvoColunas = localStorage.getItem(STORAGE_COLUNAS_KEY);
+      if (salvoColunas) {
+        const parsed = JSON.parse(salvoColunas);
+        if (Array.isArray(parsed)) {
+          setColunasCustom(parsed);
+        }
+      }
+      const salvoOrdem = localStorage.getItem(STORAGE_ORDEM_COLUNAS_KEY);
+      if (salvoOrdem) {
+        const parsedOrdem = JSON.parse(salvoOrdem);
+        if (Array.isArray(parsedOrdem)) {
+          setOrdemColunasIds(parsedOrdem);
+        }
+      }
+    } catch {
+      // ignora erro de storage
+    }
+  }, []);
+
+  const colunas = useMemo(() => {
+    const idsPadrao = new Set(COLUNAS_PADRAO.map(c => c.id));
+    const extrasUnicas = colunasCustom.filter(c => !idsPadrao.has(c.id));
+    const todas = [...COLUNAS_PADRAO, ...extrasUnicas];
+
+    if (ordemColunasIds.length === 0) return todas;
+
+    const mapaPorId = new Map(todas.map(c => [c.id, c]));
+    const ordenadas: ColunaPipeline[] = [];
+
+    for (const id of ordemColunasIds) {
+      const col = mapaPorId.get(id);
+      if (col) {
+        ordenadas.push(col);
+        mapaPorId.delete(id);
+      }
+    }
+
+    for (const col of todas) {
+      if (mapaPorId.has(col.id)) {
+        ordenadas.push(col);
+      }
+    }
+
+    return ordenadas;
+  }, [colunasCustom, ordemColunasIds]);
+
+  const salvarOrdemColunas = (novaLista: ColunaPipeline[]) => {
+    const ids = novaLista.map(c => c.id);
+    setOrdemColunasIds(ids);
+    try {
+      localStorage.setItem(STORAGE_ORDEM_COLUNAS_KEY, JSON.stringify(ids));
+    } catch {
+      // ignora erro de storage
+    }
+  };
+
+  const empresasDisponiveis = useMemo(() => {
+    const nomes = clientes
+      .map(c => (c.nomeEmpresa || '').trim())
+      .filter(Boolean);
+    return Array.from(new Set(nomes)).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [clientes]);
+
+  const clientesFiltrados = useMemo(() => {
+    const termo = buscaGeral.trim().toLowerCase();
+    return clientes.filter((c) => {
+      if (filtroEmpresa && filtroEmpresa !== 'TODAS') {
+        const empCard = (c.nomeEmpresa || '').trim().toLowerCase();
+        if (empCard !== filtroEmpresa.toLowerCase()) return false;
+      }
+      if (!termo) return true;
+      const campos = [
+        c.nome,
+        c.nomeEmpresa,
+        c.telefone,
+        c.email,
+        c.atividadePrincipal,
+        c.cnpj
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return campos.includes(termo);
+    });
+  }, [clientes, filtroEmpresa, buscaGeral]);
 
   // 1. Busca os dados do funil do Back-end com Token
   const carregarClientesPipeline = async () => {
@@ -109,7 +224,13 @@ export default function PipelineClientes() {
   }, []);
 
   // 2. Altera o estágio do cliente movendo-o entre as colunas (PATCH)
-  const moverEstagioCliente = async (id: string, novoEstagio: ClientePipeline['statusPipeline']) => {
+  const moverEstagioCliente = async (id: string, novoEstagio: string) => {
+    const clienteAtual = clientes.find(c => c._id === id);
+    if (!clienteAtual || clienteAtual.statusPipeline === novoEstagio) return;
+
+    const estagioAnterior = clienteAtual.statusPipeline;
+    setClientes(prev => prev.map(c => c._id === id ? { ...c, statusPipeline: novoEstagio } : c));
+
     try {
       const res = await fetch(`${apiUrl}/api/clientes/${id}/pipeline`, {
         method: 'PATCH',
@@ -117,14 +238,133 @@ export default function PipelineClientes() {
         body: JSON.stringify({ statusPipeline: novoEstagio })
       });
 
-      if (res.ok) {
-        setClientes(prev => prev.map(c => c._id === id ? { ...c, statusPipeline: novoEstagio } : c));
-      } else {
-        const erro = await res.json();
+      if (!res.ok) {
+        setClientes(prev => prev.map(c => c._id === id ? { ...c, statusPipeline: estagioAnterior } : c));
+        const erro = await res.json().catch(() => ({}));
         alert(erro.erro || 'Erro ao movimentar o card.');
       }
     } catch (err) {
+      setClientes(prev => prev.map(c => c._id === id ? { ...c, statusPipeline: estagioAnterior } : c));
       console.error('Erro ao atualizar estágio do cliente:', err);
+    }
+  };
+
+  // Drag & Drop de Cards
+  const handleDragStartCard = (e: DragEvent<HTMLDivElement>, id: string) => {
+    e.stopPropagation();
+    setTipoArraste('card');
+    setCardArrastandoId(id);
+    e.dataTransfer.setData('text/plain', `card:${id}`);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  // Drag & Drop de Colunas (pela alça do cabeçalho)
+  const handleDragStartColuna = (e: DragEvent<HTMLDivElement>, colunaId: string) => {
+    e.stopPropagation();
+    setTipoArraste('coluna');
+    setColunaArrastandoId(colunaId);
+    e.dataTransfer.setData('text/plain', `coluna:${colunaId}`);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleDragEndGeral = () => {
+    setTipoArraste(null);
+    setCardArrastandoId(null);
+    setColunaArrastandoId(null);
+    setColunaAlvoId(null);
+  };
+
+  const handleDragOverColuna = (e: DragEvent<HTMLDivElement>, colunaId: string) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (tipoArraste === 'coluna' && colunaArrastandoId === colunaId) return;
+    if (colunaAlvoId !== colunaId) {
+      setColunaAlvoId(colunaId);
+    }
+  };
+
+  const handleDropColuna = (e: DragEvent<HTMLDivElement>, colunaAlvo: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const raw = e.dataTransfer.getData('text/plain') || '';
+    const arrasteAtual = tipoArraste;
+    const cardId = cardArrastandoId;
+    const colOrigemId = colunaArrastandoId;
+
+    handleDragEndGeral();
+
+    if (arrasteAtual === 'coluna' || raw.startsWith('coluna:')) {
+      const origemId = colOrigemId || raw.replace('coluna:', '');
+      if (!origemId || origemId === colunaAlvo) return;
+
+      const atual = [...colunas];
+      const idxOrigem = atual.findIndex(c => c.id === origemId);
+      const idxAlvo = atual.findIndex(c => c.id === colunaAlvo);
+      if (idxOrigem === -1 || idxAlvo === -1) return;
+
+      const [movida] = atual.splice(idxOrigem, 1);
+      atual.splice(idxAlvo, 0, movida);
+      salvarOrdemColunas(atual);
+      return;
+    }
+
+    const idCard = cardId || raw.replace('card:', '');
+    if (idCard) {
+      moverEstagioCliente(idCard, colunaAlvo);
+    }
+  };
+
+  // Criar nova coluna personalizada
+  const handleCriarColuna = (e: FormEvent) => {
+    e.preventDefault();
+    const tituloLimpo = novoTituloColuna.trim();
+    if (!tituloLimpo) return;
+
+    const slug = tituloLimpo
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+
+    const idUnico = slug
+      ? `${slug}_${Date.now().toString().slice(-4)}`
+      : `Coluna_${Date.now().toString().slice(-4)}`;
+
+    const paletas: Record<'indigo' | 'purple' | 'cyan' | 'teal', { corBg: string; corTexto: string }> = {
+      indigo: { corBg: 'bg-indigo-50 border-indigo-200', corTexto: 'text-indigo-800' },
+      purple: { corBg: 'bg-purple-50 border-purple-200', corTexto: 'text-purple-800' },
+      cyan: { corBg: 'bg-cyan-50 border-cyan-200', corTexto: 'text-cyan-800' },
+      teal: { corBg: 'bg-teal-50 border-teal-200', corTexto: 'text-teal-800' },
+    };
+
+    const nova: ColunaPipeline = {
+      id: idUnico,
+      titulo: tituloLimpo,
+      corBg: paletas[novaCorColuna].corBg,
+      corTexto: paletas[novaCorColuna].corTexto,
+      custom: true,
+    };
+
+    const atualizadas = [...colunasCustom, nova];
+    setColunasCustom(atualizadas);
+    try {
+      localStorage.setItem(STORAGE_COLUNAS_KEY, JSON.stringify(atualizadas));
+    } catch {
+      // ignora erro de storage
+    }
+
+    setNovoTituloColuna('');
+    setModalColunaAberto(false);
+  };
+
+  const handleRemoverColunaCustom = (colunaId: string) => {
+    const atualizadas = colunasCustom.filter(c => c.id !== colunaId);
+    setColunasCustom(atualizadas);
+    try {
+      localStorage.setItem(STORAGE_COLUNAS_KEY, JSON.stringify(atualizadas));
+    } catch {
+      // ignora erro de storage
     }
   };
 
@@ -237,7 +477,7 @@ export default function PipelineClientes() {
   return (
     <Navbar>
       <div className="w-full min-h-screen bg-gray-50 p-6 md:p-8">
-        <div className="max-w-full mx-auto space-y-8">
+        <div className="max-w-full mx-auto space-y-6">
 
           {/* Cabeçalho */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-gray-200 pb-5">
@@ -247,12 +487,13 @@ export default function PipelineClientes() {
               </div>
               <div>
                 <h1 className="text-xl font-bold text-gray-950">Pipeline de Clientes</h1>
-                <p className="text-xs text-gray-500">Gerencie potenciais parcerias e acompanhe o funil de prospecção da GTS Conect.</p>
+                <p className="text-xs text-gray-500">Arraste colunas pela alça para reordenar, arraste cards entre etapas ou use as setas.</p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
+                type="button"
                 onClick={carregarClientesPipeline}
                 className="p-2.5 bg-white border border-gray-200 rounded-xl text-gray-600 hover:bg-gray-50 transition-colors shadow-sm cursor-pointer"
                 title="Atualizar Funil"
@@ -261,6 +502,16 @@ export default function PipelineClientes() {
               </button>
 
               <button
+                type="button"
+                onClick={() => setModalColunaAberto(true)}
+                className="flex items-center gap-2 px-3.5 py-2.5 text-sm font-semibold text-gray-800 bg-white hover:bg-gray-50 border border-gray-200 rounded-xl transition-all shadow-sm cursor-pointer"
+              >
+                <Columns size={16} className="text-blue-600" />
+                <span>Nova Coluna</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setModalAberto(true)}
                 className="flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-all shadow-md shadow-blue-500/10 active:scale-95 cursor-pointer"
               >
@@ -269,6 +520,113 @@ export default function PipelineClientes() {
               </button>
             </div>
           </div>
+
+          {/* Barra de Filtro por Empresa e Pesquisa */}
+          <div className="bg-white border border-gray-200 rounded-2xl p-4 shadow-xs flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="relative flex-1">
+              <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+              <input
+                type="text"
+                value={buscaGeral}
+                onChange={e => setBuscaGeral(e.target.value)}
+                placeholder="Pesquisar por contacto, empresa, telefone, e-mail ou atividade..."
+                className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 text-xs sm:text-sm"
+              />
+            </div>
+
+            <div className="sm:w-72">
+              <select
+                value={filtroEmpresa}
+                onChange={e => setFiltroEmpresa(e.target.value)}
+                aria-label="Filtrar por empresa"
+                className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 text-xs sm:text-sm font-medium text-gray-800"
+              >
+                <option value="TODAS">Empresa: Todas ({empresasDisponiveis.length})</option>
+                {empresasDisponiveis.map((emp) => (
+                  <option key={emp} value={emp}>
+                    {emp}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {(filtroEmpresa !== 'TODAS' || buscaGeral.trim() !== '') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFiltroEmpresa('TODAS');
+                  setBuscaGeral('');
+                }}
+                className="px-3 py-2 text-xs font-semibold text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded-xl transition-colors cursor-pointer shrink-0"
+              >
+                Limpar filtro
+              </button>
+            )}
+          </div>
+
+          {/* MODAL NOVA COLUNA */}
+          {modalColunaAberto && (
+            <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 z-50 overflow-y-auto">
+              <div className="bg-white w-full max-w-md rounded-2xl border border-gray-200 shadow-2xl overflow-hidden">
+                <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 bg-gray-50">
+                  <h2 className="text-sm font-bold text-gray-950 flex items-center gap-2">
+                    <Columns size={16} className="text-blue-600" /> Criar Nova Coluna no Funil
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setModalColunaAberto(false)}
+                    className="p-1.5 hover:bg-gray-200 rounded-lg text-gray-400 hover:text-gray-600 transition-colors cursor-pointer"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+
+                <form onSubmit={handleCriarColuna} className="p-6 space-y-4">
+                  <div>
+                    <label className="text-xs font-medium text-gray-600">Nome da Coluna *</label>
+                    <input
+                      type="text"
+                      required
+                      className="w-full mt-1 px-4 py-2 bg-gray-50 border border-gray-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 text-sm"
+                      placeholder="Ex: Reunião Agendada"
+                      value={novoTituloColuna}
+                      onChange={e => setNovoTituloColuna(e.target.value)}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-medium text-gray-600">Cor do Cabeçalho</label>
+                    <select
+                      value={novaCorColuna}
+                      onChange={e => setNovaCorColuna(e.target.value as 'indigo' | 'purple' | 'cyan' | 'teal')}
+                      className="w-full mt-1 px-4 py-2 bg-gray-50 border border-gray-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 text-sm"
+                    >
+                      <option value="indigo">Índigo</option>
+                      <option value="purple">Roxo</option>
+                      <option value="cyan">Ciano</option>
+                      <option value="teal">Azul-petróleo</option>
+                    </select>
+                  </div>
+
+                  <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
+                    <button
+                      type="button"
+                      onClick={() => setModalColunaAberto(false)}
+                      className="px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-100 rounded-xl transition-all cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-5 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-all shadow-md shadow-blue-500/10 cursor-pointer"
+                    >
+                      Criar Coluna
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
 
           {/* MODAL 1: CADASTRO DE NOVO LEAD */}
           {modalAberto && (
@@ -433,14 +791,14 @@ export default function PipelineClientes() {
                     <label className="text-xs font-medium text-gray-600">Etapa no Funil</label>
                     <select
                       value={editStatus}
-                      onChange={e => setEditStatus(e.target.value as ClientePipeline['statusPipeline'])}
+                      onChange={e => setEditStatus(e.target.value)}
                       className="w-full mt-1 px-4 py-2 bg-gray-50 border border-gray-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 text-sm"
                     >
-                      <option value="Lead">Contato Inicial / Lead</option>
-                      <option value="Negociacao">Em Negociação</option>
-                      <option value="Proposta">Proposta Enviada</option>
-                      <option value="Fechado">Contrato Fechado</option>
-                      <option value="Perdido">Contrato Perdido</option>
+                      {colunas.map((col) => (
+                        <option key={col.id} value={col.id}>
+                          {col.titulo}
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -460,37 +818,74 @@ export default function PipelineClientes() {
           {/* Kanban Layout */}
           {carregando ? (
             <div className="text-center py-12 text-xs text-gray-400 font-medium bg-white rounded-2xl border border-gray-200">
-              Buscando leads e clientes no banco de dados...
+              A procurar leads e clientes na base de dados...
             </div>
           ) : (
             <div className="flex gap-4 overflow-x-auto pb-4 items-start">
-              {colunas.map((coluna) => {
-                const clientesDaColuna = clientes.filter(c => c.statusPipeline === coluna.id);
+              {colunas.map((coluna, colIndex) => {
+                const clientesDaColuna = clientesFiltrados.filter(c => c.statusPipeline === coluna.id);
+                const estaSobreColuna = colunaAlvoId === coluna.id;
+                const estaArrastandoColuna = tipoArraste === 'coluna' && colunaArrastandoId === coluna.id;
 
                 return (
                   <div
                     key={coluna.id}
-                    className="min-w-[275px] flex-1 bg-gray-100/70 border border-gray-200 rounded-2xl p-3.5 flex flex-col space-y-3 min-h-[550px]"
+                    onDragOver={e => handleDragOverColuna(e, coluna.id)}
+                    onDragLeave={() => setColunaAlvoId(prev => (prev === coluna.id ? null : prev))}
+                    onDrop={e => handleDropColuna(e, coluna.id)}
+                    className={`min-w-[275px] flex-1 bg-gray-100/70 border rounded-2xl p-3.5 flex flex-col space-y-3 min-h-[550px] transition-all ${
+                      estaSobreColuna ? 'border-blue-500 bg-blue-50/40 ring-2 ring-blue-400/40' : 'border-gray-200'
+                    } ${estaArrastandoColuna ? 'opacity-50 scale-[0.99]' : ''}`}
                   >
-                    {/* Cabeçalho da Coluna */}
-                    <div className={`px-3 py-2 border rounded-xl flex items-center justify-between gap-2 ${coluna.corBg}`}>
-                      <span className={`text-xs font-bold uppercase tracking-wider truncate ${coluna.corTexto}`}>
-                        {coluna.titulo}
-                      </span>
-                      <span className={`text-xs font-extrabold px-2 py-0.5 rounded-md bg-white border shadow-sm shrink-0 ${coluna.corTexto}`}>
-                        {clientesDaColuna.length}
-                      </span>
+                    {/* Cabeçalho da Coluna (arrastável pela alça para reordenar colunas) */}
+                    <div
+                      draggable
+                      onDragStart={e => handleDragStartColuna(e, coluna.id)}
+                      onDragEnd={handleDragEndGeral}
+                      className={`px-3 py-2 border rounded-xl flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing ${coluna.corBg}`}
+                      title="Arraste para reordenar a coluna"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <GripVertical size={14} className={`shrink-0 opacity-60 ${coluna.corTexto}`} />
+                        <span className={`text-xs font-bold uppercase tracking-wider truncate ${coluna.corTexto}`}>
+                          {coluna.titulo}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className={`text-xs font-extrabold px-2 py-0.5 rounded-md bg-white border shadow-sm ${coluna.corTexto}`}>
+                          {clientesDaColuna.length}
+                        </span>
+                        {coluna.custom && (
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              handleRemoverColunaCustom(coluna.id);
+                            }}
+                            className="p-0.5 text-gray-500 hover:text-rose-600 rounded cursor-pointer"
+                            title="Remover coluna personalizada"
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {/* Lista de Cards da Coluna */}
                     <div className="flex-1 flex flex-col gap-3 overflow-y-auto overflow-x-hidden max-h-[620px]">
                       {clientesDaColuna.map((item) => {
                         const linkZap = gerarLinkWhatsAppCard(item);
+                        const estaArrastandoCard = tipoArraste === 'card' && cardArrastandoId === item._id;
 
                         return (
                           <div
                             key={item._id}
-                            className="w-full bg-white border border-gray-200 rounded-xl p-3.5 shadow-sm hover:shadow-md transition-all space-y-2.5"
+                            draggable
+                            onDragStart={e => handleDragStartCard(e, item._id)}
+                            onDragEnd={handleDragEndGeral}
+                            className={`w-full bg-white border border-gray-200 rounded-xl p-3.5 shadow-sm hover:shadow-md transition-all space-y-2.5 cursor-grab active:cursor-grabbing ${
+                              estaArrastandoCard ? 'opacity-50 scale-[0.99]' : ''
+                            }`}
                           >
                             {/* Linha 1: Selos à esquerda e Ações (WhatsApp, Editar, Excluir) sempre visíveis à direita */}
                             <div className="flex items-center justify-between gap-2 border-b border-gray-100 pb-2">
@@ -588,13 +983,10 @@ export default function PipelineClientes() {
                               </div>
 
                               <div className="flex items-center gap-1 shrink-0">
-                                {coluna.id !== 'Lead' && (
+                                {colIndex > 0 && (
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      const indexAtual = colunas.findIndex(c => c.id === coluna.id);
-                                      moverEstagioCliente(item._id, colunas[indexAtual - 1].id);
-                                    }}
+                                    onClick={() => moverEstagioCliente(item._id, colunas[colIndex - 1].id)}
                                     className="p-1.5 hover:bg-gray-100 rounded-lg text-gray-500 hover:text-gray-800 transition-colors cursor-pointer"
                                     title="Voltar Etapa"
                                   >
@@ -602,13 +994,10 @@ export default function PipelineClientes() {
                                   </button>
                                 )}
 
-                                {coluna.id !== 'Perdido' && (
+                                {colIndex < colunas.length - 1 && (
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      const indexAtual = colunas.findIndex(c => c.id === coluna.id);
-                                      moverEstagioCliente(item._id, colunas[indexAtual + 1].id);
-                                    }}
+                                    onClick={() => moverEstagioCliente(item._id, colunas[colIndex + 1].id)}
                                     className="p-1.5 hover:bg-gray-100 rounded-lg text-gray-500 hover:text-gray-800 transition-colors cursor-pointer"
                                     title="Avançar Etapa"
                                   >
@@ -624,7 +1013,7 @@ export default function PipelineClientes() {
                       {clientesDaColuna.length === 0 && (
                         <div className="text-center py-8 text-[11px] font-medium text-gray-400 border border-dashed border-gray-200 rounded-xl bg-gray-50/50 flex flex-col items-center justify-center gap-1">
                           {coluna.id === 'Perdido' ? <ThumbsDown size={14} className="text-gray-300" /> : null}
-                          <span>Nenhum cliente nesta etapa</span>
+                          <span>Largue um cartão aqui ou nenhum cliente nesta etapa</span>
                         </div>
                       )}
                     </div>
