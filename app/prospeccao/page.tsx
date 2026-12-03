@@ -20,6 +20,8 @@ import {
   FileSpreadsheet,
   Send,
   CheckSquare,
+  Save,
+  RotateCcw,
 } from 'lucide-react';
 import Navbar from '../components/navbar';
 
@@ -83,6 +85,26 @@ interface Paginacao {
 
 const MENSAGEM_PADRAO =
   'Olá! Tudo bem? Falo da GTS Conect. Vi o cadastro de *{empresa}* e gostaria de trocar uma rápida ideia sobre como podemos ajudar.';
+const STORAGE_MENSAGEM_LOTE_KEY = 'gts_prospeccao_mensagem_lote_v1';
+
+function lerMensagemSalva(): string {
+  if (typeof window === 'undefined') return MENSAGEM_PADRAO;
+  try {
+    const salva = localStorage.getItem(STORAGE_MENSAGEM_LOTE_KEY);
+    return salva && salva.trim() ? salva : MENSAGEM_PADRAO;
+  } catch {
+    return MENSAGEM_PADRAO;
+  }
+}
+
+function gravarMensagemSalva(texto: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(STORAGE_MENSAGEM_LOTE_KEY, texto);
+  } catch {
+    // ignora erro de storage
+  }
+}
 
 function formatarCnpj(cnpj: string) {
   const digits = (cnpj || '').replace(/\D/g, '').padStart(14, '0');
@@ -155,7 +177,8 @@ function gerarLinkWhatsApp(lead: Lead, textoCustomizado?: string) {
     numeroLimpo = `55${numeroLimpo}`;
   }
 
-  const baseTexto = textoCustomizado && textoCustomizado.trim() ? textoCustomizado : MENSAGEM_PADRAO;
+  const baseTexto =
+    textoCustomizado && textoCustomizado.trim() ? textoCustomizado : lerMensagemSalva();
   const mensagemFinal = montarMensagemPersonalizada(baseTexto, lead);
 
   return `https://wa.me/${numeroLimpo}?text=${encodeURIComponent(mensagemFinal)}`;
@@ -192,10 +215,15 @@ export default function ProspeccaoPage() {
 
   // Modal de envio de mensagem em lote
   const [modalMensagemAberto, setModalMensagemAberto] = useState(false);
-  const [textoMensagemLote, setTextoMensagemLote] = useState(MENSAGEM_PADRAO);
+  const [textoMensagemLote, setTextoMensagemLote] = useState<string>(MENSAGEM_PADRAO);
+  const [mensagemSalvaAviso, setMensagemSalvaAviso] = useState(false);
   const [enviarAoPipelineJunto, setEnviarAoPipelineJunto] = useState(false);
   const [enviandoLoteZap, setEnviandoLoteZap] = useState(false);
   const [enviandoLotePipeline, setEnviandoLotePipeline] = useState(false);
+
+  useEffect(() => {
+    setTextoMensagemLote(lerMensagemSalva());
+  }, []);
 
   const [filtrosOpcoes, setFiltrosOpcoes] = useState<FiltrosResponse>({
     atividades: [],
@@ -354,7 +382,9 @@ export default function ProspeccaoPage() {
 
   const selecionadosComTelefone = useMemo(() => {
     return leadsSelecionadosObj.filter(
-      (lead) => Array.isArray(lead.telefones) && lead.telefones.some((t) => (t || '').replace(/\D/g, '').length >= 10)
+      (lead) =>
+        Array.isArray(lead.telefones) &&
+        lead.telefones.some((t) => (t || '').replace(/\D/g, '').length >= 10)
     );
   }, [leadsSelecionadosObj]);
 
@@ -429,7 +459,7 @@ export default function ProspeccaoPage() {
     setFeedback(null);
 
     if (abrirZap) {
-      const link = gerarLinkWhatsApp(lead);
+      const link = gerarLinkWhatsApp(lead, textoMensagemLote);
       if (link) {
         window.open(link, '_blank', 'noopener,noreferrer');
       }
@@ -472,6 +502,73 @@ export default function ProspeccaoPage() {
     }
   };
 
+  const enviarIdsParaPipeline = async (ids: string[]) => {
+    const res = await fetch(`${apiUrl}/api/leads/lote/enviar-pipeline`, {
+      method: 'POST',
+      headers: getAuthHeaders(true),
+      body: JSON.stringify({
+        leadIds: ids,
+        etapaInicial: 'Lead',
+      }),
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      window.location.href = '/';
+      return { enviados: 0, falhas: 0, redirecionado: true };
+    }
+
+    if (res.status === 404) {
+      let enviadosFallback = 0;
+      let falhasFallback = 0;
+      let ultimoErro = '';
+
+      for (const id of ids) {
+        const itemRes = await fetch(`${apiUrl}/api/leads/${id}/enviar-pipeline`, {
+          method: 'POST',
+          headers: getAuthHeaders(true),
+          body: JSON.stringify({ etapaInicial: 'Lead' }),
+        });
+
+        if (itemRes.status === 401 || itemRes.status === 403) {
+          window.location.href = '/';
+          return { enviados: 0, falhas: 0, redirecionado: true };
+        }
+
+        const itemData = await parseRespostaSegura<{ erro?: string; error?: string }>(itemRes);
+        if (!itemRes.ok) {
+          falhasFallback += 1;
+          ultimoErro = itemData.erro || itemData.error || `Erro HTTP ${itemRes.status}`;
+          continue;
+        }
+
+        enviadosFallback += 1;
+      }
+
+      if (enviadosFallback === 0) {
+        throw new Error(ultimoErro || 'Nenhum lead pôde ser enviado para o pipeline.');
+      }
+
+      return { enviados: enviadosFallback, falhas: falhasFallback, redirecionado: false };
+    }
+
+    const data = await parseRespostaSegura<{
+      enviados?: number;
+      falhas?: number;
+      erro?: string;
+      error?: string;
+    }>(res);
+
+    if (!res.ok) {
+      throw new Error(data.erro || data.error || 'Erro ao enviar lote para o pipeline.');
+    }
+
+    return {
+      enviados: data.enviados ?? ids.length,
+      falhas: data.falhas ?? 0,
+      redirecionado: false,
+    };
+  };
+
   const handleEnviarLotePipeline = async () => {
     if (idsSelecionados.length === 0) return;
 
@@ -479,76 +576,14 @@ export default function ProspeccaoPage() {
     setFeedback(null);
 
     try {
-      const res = await fetch(`${apiUrl}/api/leads/lote/enviar-pipeline`, {
-        method: 'POST',
-        headers: getAuthHeaders(true),
-        body: JSON.stringify({
-          leadIds: idsSelecionados,
-          etapaInicial: 'Lead',
-        }),
-      });
+      const resultado = await enviarIdsParaPipeline(idsSelecionados);
+      if (resultado.redirecionado) return;
 
-      if (res.status === 401 || res.status === 403) {
-        window.location.href = '/';
-        return;
-      }
-
-      // Fallback caso o back-end ainda não tenha reiniciado com a rota /lote/enviar-pipeline
-      if (res.status === 404) {
-        let enviadosFallback = 0;
-        let ultimoErro = '';
-
-        for (const id of idsSelecionados) {
-          const itemRes = await fetch(`${apiUrl}/api/leads/${id}/enviar-pipeline`, {
-            method: 'POST',
-            headers: getAuthHeaders(true),
-            body: JSON.stringify({ etapaInicial: 'Lead' }),
-          });
-
-          if (itemRes.status === 401 || itemRes.status === 403) {
-            window.location.href = '/';
-            return;
-          }
-
-          const itemData = await parseRespostaSegura<{ erro?: string; error?: string }>(itemRes);
-          if (!itemRes.ok) {
-            ultimoErro = itemData.erro || itemData.error || `Erro HTTP ${itemRes.status}`;
-            continue;
-          }
-
-          enviadosFallback += 1;
-        }
-
-        if (enviadosFallback === 0) {
-          throw new Error(ultimoErro || 'Nenhum lead pôde ser enviado para o pipeline.');
-        }
-
-        setFeedback({
-          tipo: 'ok',
-          texto: `${enviadosFallback} de ${idsSelecionados.length} empresa(s) enviada(s) para o Pipeline.`,
-        });
-        setIdsSelecionados([]);
-        await Promise.all([carregarFiltros(), carregarLeads()]);
-        return;
-      }
-
-      const data = await parseRespostaSegura<{
-        enviados?: number;
-        falhas?: number;
-        erro?: string;
-        error?: string;
-      }>(res);
-
-      if (!res.ok) {
-        throw new Error(data.erro || data.error || 'Erro ao enviar lote para o pipeline.');
-      }
-
-      const qtdEnviados = data.enviados ?? idsSelecionados.length;
-      const avisoFalhas = data.falhas ? ` (${data.falhas} não puderam ser processadas)` : '';
+      const avisoFalhas = resultado.falhas ? ` (${resultado.falhas} não puderam ser processadas)` : '';
 
       setFeedback({
         tipo: 'ok',
-        texto: `${qtdEnviados} empresa(s) enviada(s) para o Pipeline${avisoFalhas}.`,
+        texto: `${resultado.enviados} empresa(s) enviada(s) para o Pipeline${avisoFalhas}.`,
       });
       setIdsSelecionados([]);
       await Promise.all([carregarFiltros(), carregarLeads()]);
@@ -562,14 +597,32 @@ export default function ProspeccaoPage() {
 
   const abrirModalMensagemLote = () => {
     if (idsSelecionados.length === 0) return;
+    setTextoMensagemLote(lerMensagemSalva());
+    setMensagemSalvaAviso(false);
     setFeedback(null);
     setModalMensagemAberto(true);
   };
 
+  const handleSalvarModeloMensagem = () => {
+    const limpo = textoMensagemLote.trim();
+    if (!limpo) return;
+    setTextoMensagemLote(limpo);
+    gravarMensagemSalva(limpo);
+    setMensagemSalvaAviso(true);
+  };
+
+  const handleRestaurarMensagemPadrao = () => {
+    setTextoMensagemLote(MENSAGEM_PADRAO);
+    gravarMensagemSalva(MENSAGEM_PADRAO);
+    setMensagemSalvaAviso(true);
+  };
+
   const handleConfirmarEnvioMensagemLote = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!textoMensagemLote.trim() || idsSelecionados.length === 0) return;
+    const mensagemLimpa = textoMensagemLote.trim();
+    if (!mensagemLimpa || idsSelecionados.length === 0) return;
 
+    gravarMensagemSalva(mensagemLimpa);
     setEnviandoLoteZap(true);
     setFeedback(null);
 
@@ -579,7 +632,7 @@ export default function ProspeccaoPage() {
         headers: getAuthHeaders(true),
         body: JSON.stringify({
           leadIds: idsSelecionados,
-          mensagem: textoMensagemLote.trim(),
+          mensagem: mensagemLimpa,
           enviarPipeline: enviarAoPipelineJunto,
         }),
       });
@@ -606,13 +659,20 @@ export default function ProspeccaoPage() {
         throw new Error(data.erro || data.error || 'Erro ao disparar mensagens em lote.');
       }
 
+      let extraPipelineMsg = '';
+      if (enviarAoPipelineJunto) {
+        const pipeRes = await enviarIdsParaPipeline(idsSelecionados);
+        if (pipeRes.redirecionado) return;
+        extraPipelineMsg = ` e ${pipeRes.enviados} enviada(s) para o Pipeline`;
+      }
+
       setModalMensagemAberto(false);
       setIdsSelecionados([]);
       setFeedback({
         tipo: 'ok',
         texto: `Enviado pelo sistema para ${data.enviados ?? selecionadosComTelefone.length} contato(s)${
           data.semTelefone ? ` (${data.semTelefone} sem telefone)` : ''
-        }.`,
+        }${extraPipelineMsg}.`,
       });
       await Promise.all([carregarFiltros(), carregarLeads()]);
     } catch (err: unknown) {
@@ -964,7 +1024,7 @@ export default function ProspeccaoPage() {
                   </thead>
                   <tbody className="divide-y divide-gray-100 text-xs sm:text-sm">
                     {leads.map((lead) => {
-                      const linkZap = gerarLinkWhatsApp(lead);
+                      const linkZap = gerarLinkWhatsApp(lead, textoMensagemLote);
                       const emPipeline = lead.statusProspeccao === 'NO_PIPELINE';
                       const selecionado = idsSelecionados.includes(lead._id);
 
@@ -1195,21 +1255,30 @@ export default function ProspeccaoPage() {
                   <div className="flex items-center gap-1 text-[10px]">
                     <button
                       type="button"
-                      onClick={() => setTextoMensagemLote((t) => `${t} {empresa}`)}
+                      onClick={() => {
+                        setTextoMensagemLote((t) => `${t} {empresa}`);
+                        setMensagemSalvaAviso(false);
+                      }}
                       className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium cursor-pointer"
                     >
                       {'{empresa}'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => setTextoMensagemLote((t) => `${t} {socio}`)}
+                      onClick={() => {
+                        setTextoMensagemLote((t) => `${t} {socio}`);
+                        setMensagemSalvaAviso(false);
+                      }}
                       className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium cursor-pointer"
                     >
                       {'{socio}'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => setTextoMensagemLote((t) => `${t} {cidade}`)}
+                      onClick={() => {
+                        setTextoMensagemLote((t) => `${t} {cidade}`);
+                        setMensagemSalvaAviso(false);
+                      }}
                       className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium cursor-pointer"
                     >
                       {'{cidade}'}
@@ -1221,10 +1290,39 @@ export default function ProspeccaoPage() {
                   rows={3}
                   required
                   value={textoMensagemLote}
-                  onChange={(e) => setTextoMensagemLote(e.target.value)}
+                  onChange={(e) => {
+                    setTextoMensagemLote(e.target.value);
+                    setMensagemSalvaAviso(false);
+                  }}
                   placeholder="Digite a mensagem..."
                   className="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-emerald-500 text-xs leading-relaxed resize-none"
                 />
+
+                <div className="flex items-center justify-between gap-2 mt-1.5">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSalvarModeloMensagem}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-[11px] cursor-pointer"
+                    >
+                      <Save size={11} />
+                      <span>Salvar mensagem</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRestaurarMensagemPadrao}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-700 font-medium text-[11px] cursor-pointer"
+                    >
+                      <RotateCcw size={11} />
+                      <span>Padrão</span>
+                    </button>
+                  </div>
+                  {mensagemSalvaAviso && (
+                    <span className="text-[11px] font-semibold text-emerald-700">
+                      Mensagem salva
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="bg-gray-50 border border-gray-200 rounded-xl p-2.5 space-y-1">
@@ -1426,7 +1524,7 @@ export default function ProspeccaoPage() {
               </button>
 
               <div className="flex items-center gap-1.5">
-                {gerarLinkWhatsApp(leadSelecionado) && (
+                {gerarLinkWhatsApp(leadSelecionado, textoMensagemLote) && (
                   <button
                     type="button"
                     disabled={enviandoId === leadSelecionado._id}
