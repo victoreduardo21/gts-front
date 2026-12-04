@@ -280,20 +280,38 @@ export default function PipelineClientes() {
     carregarClientesPipeline();
   }, []);
 
-  // 2. Altera o estágio do cliente movendo-o entre as colunas (PATCH)
+  // 2. Altera o estágio do cliente movendo-o entre as colunas (PATCH com fallback para PUT)
   const moverEstagioCliente = async (id: string, novoEstagio: string) => {
     const clienteAtual = clientes.find(c => c._id === id);
     if (!clienteAtual || clienteAtual.statusPipeline === novoEstagio) return;
 
+    const estagioDestino = String(novoEstagio).trim();
     const estagioAnterior = clienteAtual.statusPipeline;
-    setClientes(prev => prev.map(c => c._id === id ? { ...c, statusPipeline: novoEstagio } : c));
+    setClientes(prev => prev.map(c => c._id === id ? { ...c, statusPipeline: estagioDestino } : c));
 
     try {
-      const res = await fetch(`${apiUrl}/api/clientes/${id}/pipeline`, {
+      let res = await fetch(`${apiUrl}/api/clientes/${id}/pipeline`, {
         method: 'PATCH',
         headers: getAuthHeaders(),
-        body: JSON.stringify({ statusPipeline: novoEstagio })
+        body: JSON.stringify({ statusPipeline: estagioDestino })
       });
+
+      if (!res.ok) {
+        // Fallback via PUT (mesmo endpoint usado ao salvar no modal de edição)
+        res = await fetch(`${apiUrl}/api/clientes/pipeline/${id}`, {
+          method: 'PUT',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({
+            nome: clienteAtual.nome,
+            nomeEmpresa: clienteAtual.nomeEmpresa || '',
+            telefone: clienteAtual.telefone || '',
+            email: clienteAtual.email || '',
+            atividadePrincipal: clienteAtual.atividadePrincipal || '',
+            valorEstimadoNegocio: Number(clienteAtual.valorEstimadoNegocio) || 0,
+            statusPipeline: estagioDestino
+          })
+        });
+      }
 
       if (!res.ok) {
         setClientes(prev => prev.map(c => c._id === id ? { ...c, statusPipeline: estagioAnterior } : c));
