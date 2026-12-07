@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Target,
   MessageCircle,
+  Mail,
 } from 'lucide-react';
 
 interface LayoutProps {
@@ -32,6 +33,7 @@ export default function SistemaLayout({ children }: LayoutProps) {
     { nome: 'Prospecção', rota: '/prospeccao', icone: <Target size={20} /> },
     { nome: 'Pipeline', rota: '/pipeline', icone: <Kanban size={20} /> },
     { nome: 'WhatsApp', rota: '/whatsapp', icone: <MessageCircle size={20} /> },
+    { nome: 'E-mail', rota: '/email', icone: <Mail size={20} /> },
     { nome: 'Agendamentos', rota: '/agendamentos', icone: <CalendarDays size={20} /> },
     { nome: 'Financeiro', rota: '/financeiro', icone: <DollarSign size={20} /> },
     { nome: 'Minha Conta', rota: '/configuracao', icone: <Settings size={20} /> },
