@@ -22,6 +22,7 @@ import {
   CheckSquare,
   Save,
   RotateCcw,
+  CheckCircle2,
 } from 'lucide-react';
 import Navbar from '../components/navbar';
 
@@ -133,6 +134,24 @@ function formatarTelefone(tel: string) {
   return tel;
 }
 
+function normalizarTelefoneZap(tel?: string): string {
+  const digitos = (tel || '').replace(/\D/g, '');
+  if (!digitos) return '';
+  if (!digitos.startsWith('55') && (digitos.length === 10 || digitos.length === 11)) {
+    return `55${digitos}`;
+  }
+  return digitos;
+}
+
+function obterPrimeiroTelefoneZap(lead: Lead): string {
+  if (!Array.isArray(lead.telefones)) return '';
+  for (const tel of lead.telefones) {
+    const normalizado = normalizarTelefoneZap(tel);
+    if (normalizado.length >= 12) return normalizado;
+  }
+  return '';
+}
+
 function formatarData(dataStr?: string) {
   if (!dataStr) return '—';
   const d = new Date(dataStr);
@@ -166,22 +185,6 @@ function montarMensagemPersonalizada(template: string, lead: Lead) {
     .replace(/\{socio\}/gi, socio === '—' ? '' : socio)
     .replace(/\{cidade\}/gi, cidade)
     .trim();
-}
-
-function gerarLinkWhatsApp(lead: Lead, textoCustomizado?: string) {
-  const primeiroTel = (lead.telefones && lead.telefones[0]) || '';
-  let numeroLimpo = primeiroTel.replace(/\D/g, '');
-  if (!numeroLimpo) return null;
-
-  if (!numeroLimpo.startsWith('55') && (numeroLimpo.length === 10 || numeroLimpo.length === 11)) {
-    numeroLimpo = `55${numeroLimpo}`;
-  }
-
-  const baseTexto =
-    textoCustomizado && textoCustomizado.trim() ? textoCustomizado : lerMensagemSalva();
-  const mensagemFinal = montarMensagemPersonalizada(baseTexto, lead);
-
-  return `https://wa.me/${numeroLimpo}?text=${encodeURIComponent(mensagemFinal)}`;
 }
 
 async function parseRespostaSegura<T>(res: Response): Promise<T> {
@@ -245,6 +248,7 @@ export default function ProspeccaoPage() {
   const [uf, setUf] = useState('TODAS');
   const [status, setStatus] = useState('TODOS');
   const [ocultarPipeline, setOcultarPipeline] = useState(false);
+  const [ocultarContatados, setOcultarContatados] = useState(false);
   const [apenasComTelefone, setApenasComTelefone] = useState(false);
   const [page, setPage] = useState(1);
 
@@ -259,6 +263,22 @@ export default function ProspeccaoPage() {
   const [importando, setImportando] = useState(false);
   const [enviandoId, setEnviandoId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tipo: 'ok' | 'erro'; texto: string } | null>(null);
+
+  const marcarLeadComoContatadoLocal = useCallback((leadId: string) => {
+    const agoraIso = new Date().toISOString();
+    setLeads((prev) =>
+      prev.map((item) =>
+        item._id === leadId
+          ? { ...item, mensagemEnviadaEm: item.mensagemEnviadaEm || agoraIso }
+          : item
+      )
+    );
+    setLeadSelecionado((atual) =>
+      atual && atual._id === leadId
+        ? { ...atual, mensagemEnviadaEm: atual.mensagemEnviadaEm || agoraIso }
+        : atual
+    );
+  }, []);
 
   const carregarFiltros = useCallback(async () => {
     try {
@@ -300,6 +320,7 @@ export default function ProspeccaoPage() {
         uf,
         status,
         ocultarPipeline: String(ocultarPipeline),
+        ocultarContatados: String(ocultarContatados),
         apenasComTelefone: String(apenasComTelefone),
       });
 
@@ -360,6 +381,7 @@ export default function ProspeccaoPage() {
     uf,
     status,
     ocultarPipeline,
+    ocultarContatados,
     apenasComTelefone,
   ]);
 
@@ -371,21 +393,22 @@ export default function ProspeccaoPage() {
     carregarLeads();
   }, [carregarLeads]);
 
+  const leadsVisiveis = useMemo(() => {
+    if (!ocultarContatados) return leads;
+    return leads.filter((l) => !l.mensagemEnviadaEm);
+  }, [leads, ocultarContatados]);
+
   const todosDaPaginaSelecionados = useMemo(() => {
-    if (leads.length === 0) return false;
-    return leads.every((lead) => idsSelecionados.includes(lead._id));
-  }, [leads, idsSelecionados]);
+    if (leadsVisiveis.length === 0) return false;
+    return leadsVisiveis.every((lead) => idsSelecionados.includes(lead._id));
+  }, [leadsVisiveis, idsSelecionados]);
 
   const leadsSelecionadosObj = useMemo(() => {
     return leads.filter((lead) => idsSelecionados.includes(lead._id));
   }, [leads, idsSelecionados]);
 
   const selecionadosComTelefone = useMemo(() => {
-    return leadsSelecionadosObj.filter(
-      (lead) =>
-        Array.isArray(lead.telefones) &&
-        lead.telefones.some((t) => (t || '').replace(/\D/g, '').length >= 10)
-    );
+    return leadsSelecionadosObj.filter((lead) => Boolean(obterPrimeiroTelefoneZap(lead)));
   }, [leadsSelecionadosObj]);
 
   const toggleSelecionarLead = (id: string) => {
@@ -396,10 +419,12 @@ export default function ProspeccaoPage() {
 
   const toggleSelecionarTodosPagina = () => {
     if (todosDaPaginaSelecionados) {
-      const idsPagina = new Set(leads.map((l) => l._id));
+      const idsPagina = new Set(leadsVisiveis.map((l) => l._id));
       setIdsSelecionados((prev) => prev.filter((id) => !idsPagina.has(id)));
     } else {
-      setIdsSelecionados((prev) => Array.from(new Set([...prev, ...leads.map((l) => l._id)])));
+      setIdsSelecionados((prev) =>
+        Array.from(new Set([...prev, ...leadsVisiveis.map((l) => l._id)]))
+      );
     }
   };
 
@@ -454,18 +479,88 @@ export default function ProspeccaoPage() {
     }
   };
 
-  const handleEnviarPipeline = async (lead: Lead, abrirZap = false) => {
+  // Disparo automático individual pelo sistema (sem abrir wa.me manualmente)
+  const enviarZapIndividualSistema = async (lead: Lead, template?: string) => {
+    const telefoneZap = obterPrimeiroTelefoneZap(lead);
+    if (!telefoneZap) {
+      throw new Error('Lead sem telefone válido para WhatsApp.');
+    }
+
+    const mensagemFinal = montarMensagemPersonalizada(template || textoMensagemLote, lead);
+    const endpointsCandidatos = [
+      `${apiUrl}/api/leads/${lead._id}/whatsapp`,
+      `${apiUrl}/api/leads/${lead._id}/enviar-whatsapp`,
+      `${apiUrl}/api/whatsapp/enviar`,
+    ];
+
+    let ultimoErro = 'Não foi possível enviar a mensagem pelo WhatsApp.';
+
+    for (const endpoint of endpointsCandidatos) {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          leadId: lead._id,
+          telefone: telefoneZap,
+          numero: telefoneZap,
+          mensagem: mensagemFinal,
+          marcarContatado: true,
+        }),
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        window.location.href = '/';
+        return { redirecionado: true };
+      }
+
+      if (res.status === 404) {
+        continue;
+      }
+
+      const data = await parseRespostaSegura<{ erro?: string; error?: string; lead?: Lead }>(res);
+      if (!res.ok) {
+        ultimoErro = data.erro || data.error || `Erro HTTP ${res.status}`;
+        continue;
+      }
+
+      marcarLeadComoContatadoLocal(lead._id);
+      return { redirecionado: false, leadAtualizado: data.lead };
+    }
+
+    throw new Error(ultimoErro);
+  };
+
+  const handleEnviarZapDireto = async (lead: Lead) => {
     setEnviandoId(lead._id);
     setFeedback(null);
 
-    if (abrirZap) {
-      const link = gerarLinkWhatsApp(lead, textoMensagemLote);
-      if (link) {
-        window.open(link, '_blank', 'noopener,noreferrer');
-      }
+    try {
+      const res = await enviarZapIndividualSistema(lead, textoMensagemLote);
+      if (res?.redirecionado) return;
+
+      setFeedback({
+        tipo: 'ok',
+        texto: `Mensagem enviada automaticamente para ${lead.nomeFantasia || lead.razaoSocial} e marcada como contatada.`,
+      });
+      await carregarLeads();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao enviar mensagem no WhatsApp.';
+      setFeedback({ tipo: 'erro', texto: msg });
+    } finally {
+      setEnviandoId(null);
     }
+  };
+
+  const handleEnviarPipeline = async (lead: Lead, enviarZapTambem = false) => {
+    setEnviandoId(lead._id);
+    setFeedback(null);
 
     try {
+      if (enviarZapTambem) {
+        const zapRes = await enviarZapIndividualSistema(lead, textoMensagemLote);
+        if (zapRes?.redirecionado) return;
+      }
+
       const res = await fetch(`${apiUrl}/api/leads/${lead._id}/enviar-pipeline`, {
         method: 'POST',
         headers: getAuthHeaders(true),
@@ -490,7 +585,9 @@ export default function ProspeccaoPage() {
 
       setFeedback({
         tipo: 'ok',
-        texto: `${lead.nomeFantasia || lead.razaoSocial} enviado para o Pipeline.`,
+        texto: enviarZapTambem
+          ? `Mensagem enviada e ${lead.nomeFantasia || lead.razaoSocial} enviado para o Pipeline.`
+          : `${lead.nomeFantasia || lead.razaoSocial} enviado para o Pipeline.`,
       });
 
       await Promise.all([carregarFiltros(), carregarLeads()]);
@@ -627,11 +724,18 @@ export default function ProspeccaoPage() {
     setFeedback(null);
 
     try {
+      const itensPreparados = leadsSelecionadosObj.map((lead) => ({
+        leadId: lead._id,
+        telefone: obterPrimeiroTelefoneZap(lead),
+        mensagem: montarMensagemPersonalizada(mensagemLimpa, lead),
+      }));
+
       const res = await fetch(`${apiUrl}/api/leads/lote/whatsapp`, {
         method: 'POST',
         headers: getAuthHeaders(true),
         body: JSON.stringify({
           leadIds: idsSelecionados,
+          itens: itensPreparados,
           mensagem: mensagemLimpa,
           enviarPipeline: enviarAoPipelineJunto,
         }),
@@ -642,22 +746,47 @@ export default function ProspeccaoPage() {
         return;
       }
 
+      let enviadosCount = 0;
+      let semTelefoneCount = 0;
+
       if (res.status === 404) {
-        throw new Error(
-          'Rota de envio pelo bot (/api/leads/lote/whatsapp) não encontrada no back-end.'
-        );
+        // Fallback automático: dispara um a um pelo sistema se a rota de lote ainda não existir
+        for (const lead of leadsSelecionadosObj) {
+          if (!obterPrimeiroTelefoneZap(lead)) {
+            semTelefoneCount += 1;
+            continue;
+          }
+          try {
+            const singleRes = await enviarZapIndividualSistema(lead, mensagemLimpa);
+            if (singleRes?.redirecionado) return;
+            enviadosCount += 1;
+          } catch {
+            // continua tentando os demais
+          }
+        }
+        if (enviadosCount === 0 && semTelefoneCount < leadsSelecionadosObj.length) {
+          throw new Error(
+            'Nenhuma mensagem foi enviada pelo sistema. Verifique se a sessão do WhatsApp está ativa no servidor.'
+          );
+        }
+      } else {
+        const data = await parseRespostaSegura<{
+          enviados?: number;
+          semTelefone?: number;
+          erro?: string;
+          error?: string;
+        }>(res);
+
+        if (!res.ok) {
+          throw new Error(data.erro || data.error || 'Erro ao disparar mensagens em lote.');
+        }
+
+        enviadosCount = data.enviados ?? selecionadosComTelefone.length;
+        semTelefoneCount =
+          data.semTelefone ?? Math.max(0, idsSelecionados.length - selecionadosComTelefone.length);
       }
 
-      const data = await parseRespostaSegura<{
-        enviados?: number;
-        semTelefone?: number;
-        erro?: string;
-        error?: string;
-      }>(res);
-
-      if (!res.ok) {
-        throw new Error(data.erro || data.error || 'Erro ao disparar mensagens em lote.');
-      }
+      selecionadosComTelefone.forEach((lead) => marcarLeadComoContatadoLocal(lead._id));
 
       let extraPipelineMsg = '';
       if (enviarAoPipelineJunto) {
@@ -670,8 +799,8 @@ export default function ProspeccaoPage() {
       setIdsSelecionados([]);
       setFeedback({
         tipo: 'ok',
-        texto: `Enviado pelo sistema para ${data.enviados ?? selecionadosComTelefone.length} contato(s)${
-          data.semTelefone ? ` (${data.semTelefone} sem telefone)` : ''
+        texto: `Enviado automaticamente para ${enviadosCount} contato(s)${
+          semTelefoneCount ? ` (${semTelefoneCount} sem telefone)` : ''
         }${extraPipelineMsg}.`,
       });
       await Promise.all([carregarFiltros(), carregarLeads()]);
@@ -691,6 +820,7 @@ export default function ProspeccaoPage() {
     setUf('TODAS');
     setStatus('TODOS');
     setOcultarPipeline(false);
+    setOcultarContatados(false);
     setApenasComTelefone(false);
     setPage(1);
   };
@@ -726,7 +856,7 @@ export default function ProspeccaoPage() {
               <div>
                 <h1 className="text-xl font-bold text-gray-950">Base de Prospecção</h1>
                 <p className="text-xs text-gray-500">
-                  Selecione empresas em lote para enviar mensagem ou mandar para o Pipeline.
+                  Dispare mensagens automaticamente em lote ou individualmente e acompanhe quem já foi contatado.
                 </p>
               </div>
             </div>
@@ -776,9 +906,7 @@ export default function ProspeccaoPage() {
             <div className="bg-white border border-blue-200 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-xs">
               <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-gray-900">
                 <CheckSquare size={17} className="text-blue-600 shrink-0" />
-                <span>
-                  {idsSelecionados.length} empresa(s) selecionada(s)
-                </span>
+                <span>{idsSelecionados.length} empresa(s) selecionada(s)</span>
                 <span className="text-xs font-medium text-gray-500">
                   ({selecionadosComTelefone.length} com telefone)
                 </span>
@@ -955,6 +1083,19 @@ export default function ProspeccaoPage() {
                 <label className="inline-flex items-center gap-2 cursor-pointer text-gray-700 text-xs font-medium">
                   <input
                     type="checkbox"
+                    checked={ocultarContatados}
+                    onChange={(e) => {
+                      setOcultarContatados(e.target.checked);
+                      setPage(1);
+                    }}
+                    className="rounded border-gray-300 text-emerald-600"
+                  />
+                  <span>Ocultar quem já foi contatado</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer text-gray-700 text-xs font-medium">
+                  <input
+                    type="checkbox"
                     checked={ocultarPipeline}
                     onChange={(e) => {
                       setOcultarPipeline(e.target.checked);
@@ -996,7 +1137,7 @@ export default function ProspeccaoPage() {
               <div className="text-center py-12 text-xs text-gray-400 font-medium">
                 Buscando empresas na base de prospecção...
               </div>
-            ) : leads.length === 0 ? (
+            ) : leadsVisiveis.length === 0 ? (
               <div className="text-center py-12 text-xs text-gray-400 font-medium">
                 Nenhuma informação encontrada
               </div>
@@ -1018,14 +1159,15 @@ export default function ProspeccaoPage() {
                       <th className="py-3.5 px-4">Atividade / Enquadramento</th>
                       <th className="py-3.5 px-4">Sócio / Cidade</th>
                       <th className="py-3.5 px-4">Telefones</th>
-                      <th className="py-3.5 px-4">Status</th>
+                      <th className="py-3.5 px-4">Status / Contato</th>
                       <th className="py-3.5 px-4 text-right">Ações</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 text-xs sm:text-sm">
-                    {leads.map((lead) => {
-                      const linkZap = gerarLinkWhatsApp(lead, textoMensagemLote);
+                    {leadsVisiveis.map((lead) => {
+                      const temZap = Boolean(obterPrimeiroTelefoneZap(lead));
                       const emPipeline = lead.statusProspeccao === 'NO_PIPELINE';
+                      const jaContatado = Boolean(lead.mensagemEnviadaEm);
                       const selecionado = idsSelecionados.includes(lead._id);
 
                       return (
@@ -1117,19 +1259,41 @@ export default function ProspeccaoPage() {
                           </td>
 
                           <td className="py-3.5 px-4 align-top">
-                            {emPipeline ? (
-                              <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
-                                No Pipeline
-                              </span>
-                            ) : lead.statusProspeccao === 'DESCARTADO' ? (
-                              <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-gray-100 text-gray-600">
-                                Descartado
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                                Novo
-                              </span>
-                            )}
+                            <div className="flex flex-col items-start gap-1">
+                              {emPipeline ? (
+                                <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                                  No Pipeline
+                                </span>
+                              ) : lead.statusProspeccao === 'DESCARTADO' ? (
+                                <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-gray-100 text-gray-600">
+                                  Descartado
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                                  Novo
+                                </span>
+                              )}
+
+                              {jaContatado && (
+                                <span
+                                  title={
+                                    lead.mensagemEnviadaEm
+                                      ? `Mensagem enviada em ${formatarData(lead.mensagemEnviadaEm)}`
+                                      : 'Já contatado'
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                >
+                                  <CheckCircle2 size={11} />
+                                  <span>
+                                    Contatado
+                                    {lead.mensagemEnviadaEm &&
+                                    formatarData(lead.mensagemEnviadaEm) !== '—'
+                                      ? ` • ${formatarData(lead.mensagemEnviadaEm)}`
+                                      : ''}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
                           </td>
 
                           <td
@@ -1147,15 +1311,21 @@ export default function ProspeccaoPage() {
                                 <span>Detalhes</span>
                               </button>
 
-                              {linkZap && (
+                              {temZap && (
                                 <button
                                   type="button"
                                   disabled={enviandoId === lead._id}
-                                  onClick={() => handleEnviarPipeline(lead, true)}
+                                  onClick={() => handleEnviarZapDireto(lead)}
                                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition-all cursor-pointer disabled:opacity-50"
                                 >
                                   <MessageCircle size={13} />
-                                  <span>WhatsApp + Funil</span>
+                                  <span>
+                                    {enviandoId === lead._id
+                                      ? 'Enviando...'
+                                      : jaContatado
+                                        ? 'Reenviar Zap'
+                                        : 'Enviar Zap'}
+                                  </span>
                                 </button>
                               )}
 
@@ -1187,7 +1357,7 @@ export default function ProspeccaoPage() {
             {/* Paginação */}
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3 border-t border-gray-200 bg-gray-50 text-xs text-gray-600">
               <div>
-                Mostrando <strong>{leads.length}</strong> de{' '}
+                Mostrando <strong>{leadsVisiveis.length}</strong> de{' '}
                 <strong>{paginacao.total.toLocaleString('pt-BR')}</strong> empresas (Página{' '}
                 <strong>{paginacao.page}</strong> de <strong>{paginacao.totalPages}</strong>)
               </div>
@@ -1232,7 +1402,7 @@ export default function ProspeccaoPage() {
                   Envio em Lote ({idsSelecionados.length} selecionada(s))
                 </h2>
                 <p className="text-[11px] text-gray-500 mt-0.5">
-                  {selecionadosComTelefone.length} com telefone válido para disparo pelo sistema.
+                  {selecionadosComTelefone.length} com telefone válido para disparo automático.
                 </p>
               </div>
 
@@ -1249,9 +1419,7 @@ export default function ProspeccaoPage() {
             <div className="p-4 space-y-3">
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <label className="text-xs font-semibold text-gray-700">
-                    Mensagem
-                  </label>
+                  <label className="text-xs font-semibold text-gray-700">Mensagem</label>
                   <div className="flex items-center gap-1 text-[10px]">
                     <button
                       type="button"
@@ -1396,6 +1564,12 @@ export default function ProspeccaoPage() {
                       MEI: {leadSelecionado.optanteMei}
                     </span>
                   )}
+                  {leadSelecionado.mensagemEnviadaEm && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      <CheckCircle2 size={10} />
+                      <span>Contatado</span>
+                    </span>
+                  )}
                   {leadSelecionado.situacaoCadastral && (
                     <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-gray-100 text-gray-700">
                       {leadSelecionado.situacaoCadastral}
@@ -1445,7 +1619,9 @@ export default function ProspeccaoPage() {
                   </p>
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold uppercase text-gray-400">Capital Social</span>
+                  <span className="text-[10px] font-bold uppercase text-gray-400">
+                    Capital Social
+                  </span>
                   <p className="font-semibold text-gray-800">
                     {formatarMoeda(leadSelecionado.capitalSocial)}
                   </p>
@@ -1477,13 +1653,14 @@ export default function ProspeccaoPage() {
                   <Users size={12} className="text-blue-600" />
                   <span>Sócios e Contato</span>
                 </div>
-                <p className="text-gray-800 leading-snug">
-                  {leadSelecionado.socios || '—'}
-                </p>
+                <p className="text-gray-800 leading-snug">{leadSelecionado.socios || '—'}</p>
                 <div className="pt-1 border-t border-gray-100 space-y-1">
                   {leadSelecionado.telefones && leadSelecionado.telefones.length > 0 ? (
                     leadSelecionado.telefones.map((tel, i) => (
-                      <div key={`modal-tel-${i}`} className="flex items-center gap-1.5 text-gray-700">
+                      <div
+                        key={`modal-tel-${i}`}
+                        className="flex items-center gap-1.5 text-gray-700"
+                      >
                         <Phone size={11} className="text-gray-400 shrink-0" />
                         <span>{formatarTelefone(tel)}</span>
                       </div>
@@ -1524,15 +1701,17 @@ export default function ProspeccaoPage() {
               </button>
 
               <div className="flex items-center gap-1.5">
-                {gerarLinkWhatsApp(leadSelecionado, textoMensagemLote) && (
+                {Boolean(obterPrimeiroTelefoneZap(leadSelecionado)) && (
                   <button
                     type="button"
                     disabled={enviandoId === leadSelecionado._id}
-                    onClick={() => handleEnviarPipeline(leadSelecionado, true)}
+                    onClick={() => handleEnviarZapDireto(leadSelecionado)}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
                   >
                     <MessageCircle size={13} />
-                    <span>WhatsApp</span>
+                    <span>
+                      {leadSelecionado.mensagemEnviadaEm ? 'Reenviar Zap' : 'Enviar Zap'}
+                    </span>
                   </button>
                 )}
 

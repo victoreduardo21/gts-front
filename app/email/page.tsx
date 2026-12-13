@@ -74,6 +74,13 @@ function gravarModeloLocal(assunto: string, corpo: string): void {
   }
 }
 
+function formatarDataCurta(dataStr?: string): string {
+  if (!dataStr) return '';
+  const d = new Date(dataStr);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('pt-BR');
+}
+
 function extrairPrimeiroSocio(socios?: string): string {
   if (!socios) return 'responsável';
   const primeiroBloco = socios.split(',')[0].trim();
@@ -116,6 +123,7 @@ export default function EmailPage() {
   // Filtros
   const [busca, setBusca] = useState('');
   const [ocultarPipeline, setOcultarPipeline] = useState(false);
+  const [ocultarContatados, setOcultarContatados] = useState(false);
 
   // Editor de e-mail
   const [assunto, setAssunto] = useState(ASSUNTO_PADRAO);
@@ -124,8 +132,9 @@ export default function EmailPage() {
   const [enviarAoPipeline, setEnviarAoPipeline] = useState(true);
   const [modeloSalvoAviso, setModeloSalvoAviso] = useState(false);
 
-  // Controle de disparo em lote
+  // Controle de disparo em lote e individual
   const [disparando, setDisparando] = useState(false);
+  const [enviandoUnicoId, setEnviandoUnicoId] = useState<string | null>(null);
   const [pausado, setPausado] = useState(false);
   const pausadoRef = useRef(false);
   const [progressoAtual, setProgressoAtual] = useState(0);
@@ -139,6 +148,24 @@ export default function EmailPage() {
     setAssunto(lerAssuntoSalvo());
     setCorpo(lerCorpoSalvo());
   }, []);
+
+  const marcarLeadContatadoLocal = useCallback(
+    (leadId: string, movidoPipeline: boolean) => {
+      const agoraIso = new Date().toISOString();
+      setLeads((prev) =>
+        prev.map((item) =>
+          item._id === leadId
+            ? {
+                ...item,
+                mensagemEnviadaEm: item.mensagemEnviadaEm || agoraIso,
+                statusProspeccao: movidoPipeline ? 'NO_PIPELINE' : item.statusProspeccao,
+              }
+            : item
+        )
+      );
+    },
+    []
+  );
 
   const alternarPausa = () => {
     setPausado((prev) => {
@@ -211,9 +238,19 @@ export default function EmailPage() {
     carregarTodosLeadsComEmail();
   }, [carregarTodosLeadsComEmail]);
 
+  const leadsFiltrados = useMemo(() => {
+    if (!ocultarContatados) return leads;
+    return leads.filter((l) => !l.mensagemEnviadaEm);
+  }, [leads, ocultarContatados]);
+
+  const totalContatados = useMemo(
+    () => leads.filter((l) => Boolean(l.mensagemEnviadaEm)).length,
+    [leads]
+  );
+
   const totalPaginas = useMemo(
-    () => Math.max(1, Math.ceil(leads.length / ITENS_POR_PAGINA)),
-    [leads.length]
+    () => Math.max(1, Math.ceil(leadsFiltrados.length / ITENS_POR_PAGINA)),
+    [leadsFiltrados.length]
   );
 
   useEffect(() => {
@@ -224,12 +261,12 @@ export default function EmailPage() {
 
   const leadsDaPagina = useMemo(() => {
     const inicio = (paginaAtual - 1) * ITENS_POR_PAGINA;
-    return leads.slice(inicio, inicio + ITENS_POR_PAGINA);
-  }, [leads, paginaAtual]);
+    return leadsFiltrados.slice(inicio, inicio + ITENS_POR_PAGINA);
+  }, [leadsFiltrados, paginaAtual]);
 
   const leadsSelecionados = useMemo(
-    () => leads.filter((l) => idsSelecionados.includes(l._id)),
-    [leads, idsSelecionados]
+    () => leadsFiltrados.filter((l) => idsSelecionados.includes(l._id)),
+    [leadsFiltrados, idsSelecionados]
   );
 
   const todosDaPaginaSelecionados = useMemo(
@@ -240,8 +277,10 @@ export default function EmailPage() {
   );
 
   const todosDoSistemaSelecionados = useMemo(
-    () => leads.length > 0 && leads.every((l) => idsSelecionados.includes(l._id)),
-    [leads, idsSelecionados]
+    () =>
+      leadsFiltrados.length > 0 &&
+      leadsFiltrados.every((l) => idsSelecionados.includes(l._id)),
+    [leadsFiltrados, idsSelecionados]
   );
 
   const resumoEnvio = useMemo(() => {
@@ -254,7 +293,7 @@ export default function EmailPage() {
     return { enviados, erros };
   }, [idsSelecionados, statusPorLead]);
 
-  const previewLead = leadsSelecionados[0] || leadsDaPagina[0] || leads[0] || null;
+  const previewLead = leadsSelecionados[0] || leadsDaPagina[0] || leadsFiltrados[0] || null;
 
   const assuntoPreview = useMemo(() => {
     if (!previewLead) return assunto;
@@ -285,7 +324,7 @@ export default function EmailPage() {
     if (todosDoSistemaSelecionados) {
       setIdsSelecionados([]);
     } else {
-      setIdsSelecionados(leads.map((l) => l._id));
+      setIdsSelecionados(leadsFiltrados.map((l) => l._id));
     }
   };
 
@@ -303,6 +342,63 @@ export default function EmailPage() {
     setCorpo(CORPO_PADRAO);
     gravarModeloLocal(ASSUNTO_PADRAO, CORPO_PADRAO);
     setModeloSalvoAviso(true);
+  };
+
+  const enviarEmailParaUmLead = async (lead: LeadEmail) => {
+    const assuntoFinal = aplicarVariaveis(assunto, lead);
+    const corpoFinal = aplicarVariaveis(corpo, lead);
+
+    const res = await fetch(`${apiUrl}/api/leads/emails/enviar`, {
+      method: 'POST',
+      headers: getAuthHeaders(true),
+      body: JSON.stringify({
+        leadId: lead._id,
+        para: lead.email,
+        assunto: assuntoFinal,
+        mensagem: corpoFinal,
+        enviarPipeline: enviarAoPipeline,
+        marcarContatado: true,
+      }),
+    });
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.erro || errData.error || `HTTP ${res.status}`);
+    }
+
+    if (enviarAoPipeline) {
+      await fetch(`${apiUrl}/api/leads/${lead._id}/enviar-pipeline`, {
+        method: 'POST',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({ etapaInicial: 'Lead' }),
+      }).catch(() => null);
+    }
+
+    marcarLeadContatadoLocal(lead._id, enviarAoPipeline);
+  };
+
+  const handleEnviarUnico = async (e: React.MouseEvent, lead: LeadEmail) => {
+    e.stopPropagation();
+    if (!assunto.trim() || !corpo.trim() || disparando || enviandoUnicoId) return;
+
+    gravarModeloLocal(assunto.trim(), corpo.trim());
+    setEnviandoUnicoId(lead._id);
+    setFeedback(null);
+
+    try {
+      await enviarEmailParaUmLead(lead);
+      setStatusPorLead((prev) => ({ ...prev, [lead._id]: 'ENVIADO' }));
+      setFeedback({
+        tipo: 'ok',
+        texto: `E-mail enviado para ${lead.nomeFantasia || lead.razaoSocial} (${lead.email}) e marcado como contatado.`,
+      });
+    } catch (err: unknown) {
+      setStatusPorLead((prev) => ({ ...prev, [lead._id]: 'ERRO' }));
+      const msg = err instanceof Error ? err.message : 'Falha ao enviar e-mail.';
+      setFeedback({ tipo: 'erro', texto: msg });
+    } finally {
+      setEnviandoUnicoId(null);
+    }
   };
 
   const aguardarEnquantoPausado = async () => {
@@ -344,34 +440,9 @@ export default function EmailPage() {
       await aguardarEnquantoPausado();
 
       const lead = leadsSelecionados[i];
-      const assuntoFinal = aplicarVariaveis(assunto, lead);
-      const corpoFinal = aplicarVariaveis(corpo, lead);
 
       try {
-        const res = await fetch(`${apiUrl}/api/leads/emails/enviar`, {
-          method: 'POST',
-          headers: getAuthHeaders(true),
-          body: JSON.stringify({
-            leadId: lead._id,
-            para: lead.email,
-            assunto: assuntoFinal,
-            mensagem: corpoFinal,
-            enviarPipeline: enviarAoPipeline,
-          }),
-        });
-
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-
-        if (enviarAoPipeline) {
-          await fetch(`${apiUrl}/api/leads/${lead._id}/enviar-pipeline`, {
-            method: 'POST',
-            headers: getAuthHeaders(true),
-            body: JSON.stringify({ etapaInicial: 'Lead' }),
-          }).catch(() => null);
-        }
-
+        await enviarEmailParaUmLead(lead);
         okCount += 1;
         setStatusPorLead((prev) => ({ ...prev, [lead._id]: 'ENVIADO' }));
       } catch {
@@ -425,7 +496,7 @@ export default function EmailPage() {
           </div>
 
           {/* Cards de Métricas */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
             <div className="bg-white border border-gray-200 rounded-2xl p-4 shadow-2xs">
               <div className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
                 Leads com E-mail
@@ -434,6 +505,14 @@ export default function EmailPage() {
               <div className="text-xs text-gray-500 mt-0.5">
                 Total encontrado no sistema: {totalNoBanco}
               </div>
+            </div>
+
+            <div className="bg-white border border-gray-200 rounded-2xl p-4 shadow-2xs">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-600">
+                Já Contatados
+              </div>
+              <div className="text-2xl font-extrabold text-gray-950 mt-1">{totalContatados}</div>
+              <div className="text-xs text-gray-500 mt-0.5">Com mensagem/e-mail registrado</div>
             </div>
 
             <div className="bg-white border border-gray-200 rounded-2xl p-4 shadow-2xs">
@@ -505,13 +584,13 @@ export default function EmailPage() {
                   >
                     {todosDoSistemaSelecionados
                       ? 'Desmarcar tudo'
-                      : `Todos (${leads.length})`}
+                      : `Todos (${leadsFiltrados.length})`}
                   </button>
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                <div className="relative flex-1">
+              <div className="space-y-2.5">
+                <div className="relative">
                   <Search
                     size={14}
                     className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
@@ -525,15 +604,30 @@ export default function EmailPage() {
                   />
                 </div>
 
-                <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-gray-700 shrink-0">
-                  <input
-                    type="checkbox"
-                    checked={ocultarPipeline}
-                    onChange={(e) => setOcultarPipeline(e.target.checked)}
-                    className="rounded border-gray-300 text-blue-600"
-                  />
-                  <span>Ocultar no Pipeline</span>
-                </label>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-gray-700">
+                    <input
+                      type="checkbox"
+                      checked={ocultarContatados}
+                      onChange={(e) => {
+                        setOcultarContatados(e.target.checked);
+                        setPaginaAtual(1);
+                      }}
+                      className="rounded border-gray-300 text-emerald-600"
+                    />
+                    <span>Ocultar já contatados</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-gray-700">
+                    <input
+                      type="checkbox"
+                      checked={ocultarPipeline}
+                      onChange={(e) => setOcultarPipeline(e.target.checked)}
+                      className="rounded border-gray-300 text-blue-600"
+                    />
+                    <span>Ocultar no Pipeline</span>
+                  </label>
+                </div>
               </div>
 
               {carregando ? (
@@ -549,6 +643,9 @@ export default function EmailPage() {
                   {leadsDaPagina.map((lead) => {
                     const selecionado = idsSelecionados.includes(lead._id);
                     const st = statusPorLead[lead._id];
+                    const jaContatado = Boolean(lead.mensagemEnviadaEm) || st === 'ENVIADO';
+                    const emPipeline = lead.statusProspeccao === 'NO_PIPELINE';
+                    const dataContato = formatarDataCurta(lead.mensagemEnviadaEm);
 
                     return (
                       <div
@@ -591,22 +688,54 @@ export default function EmailPage() {
                           </div>
                         </div>
 
-                        <div className="shrink-0">
-                          {st === 'ENVIADO' && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              <CheckCircle2 size={11} /> Enviado
+                        <div className="flex flex-col items-end gap-1.5 shrink-0">
+                          <div className="flex flex-wrap justify-end gap-1">
+                            {emPipeline && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                                Pipeline
+                              </span>
+                            )}
+
+                            {st === 'ERRO' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                                <AlertCircle size={11} /> Falha
+                              </span>
+                            ) : st === 'PENDENTE' && disparando ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                                <Clock size={11} /> Fila
+                              </span>
+                            ) : jaContatado ? (
+                              <span
+                                title={
+                                  dataContato
+                                    ? `Contatado em ${dataContato}`
+                                    : 'Já contatado'
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              >
+                                <CheckCircle2 size={11} />
+                                <span>
+                                  Contatado{dataContato ? ` • ${dataContato}` : ''}
+                                </span>
+                              </span>
+                            ) : null}
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={disparando || enviandoUnicoId === lead._id}
+                            onClick={(e) => handleEnviarUnico(e, lead)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-gray-100 hover:bg-blue-600 text-gray-700 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <Send size={11} />
+                            <span>
+                              {enviandoUnicoId === lead._id
+                                ? 'Enviando...'
+                                : jaContatado
+                                  ? 'Reenviar'
+                                  : 'Enviar'}
                             </span>
-                          )}
-                          {st === 'ERRO' && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
-                              <AlertCircle size={11} /> Falha
-                            </span>
-                          )}
-                          {st === 'PENDENTE' && disparando && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                              <Clock size={11} /> Fila
-                            </span>
-                          )}
+                          </button>
                         </div>
                       </div>
                     );
@@ -615,11 +744,12 @@ export default function EmailPage() {
               )}
 
               {/* Controles de Paginação (20 em 20) */}
-              {leads.length > 0 && (
+              {leadsFiltrados.length > 0 && (
                 <div className="flex items-center justify-between gap-2 pt-3 border-t border-gray-100 text-xs">
                   <span className="text-gray-500">
                     Mostrando {(paginaAtual - 1) * ITENS_POR_PAGINA + 1}–
-                    {Math.min(paginaAtual * ITENS_POR_PAGINA, leads.length)} de {leads.length}
+                    {Math.min(paginaAtual * ITENS_POR_PAGINA, leadsFiltrados.length)} de{' '}
+                    {leadsFiltrados.length}
                   </span>
 
                   <div className="flex items-center gap-1.5">
