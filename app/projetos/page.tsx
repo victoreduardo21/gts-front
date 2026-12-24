@@ -16,6 +16,7 @@ import {
   Trash2,
   ShieldAlert,
   CheckCircle,
+  Gauge,
 } from 'lucide-react';
 
 import Navbar from '../components/navbar';
@@ -32,6 +33,13 @@ interface FuncionarioOption {
   cargo?: string;
   email?: string;
 }
+
+type StatusProjeto =
+  | 'Planejamento'
+  | 'Em Desenvolvimento'
+  | 'Testes'
+  | 'Entregue'
+  | 'Pausado';
 
 interface Projeto {
   _id: string;
@@ -50,10 +58,20 @@ interface Projeto {
   parcelas?: number;
   dataInicio: string;
   dataFim: string;
-  status: 'Planejamento' | 'Em Desenvolvimento' | 'Testes' | 'Entregue' | 'Pausado';
+  status: StatusProjeto;
+  etapaAtual?: string;
+  progresso?: number;
 }
 
 const STORAGE_FUNCIONARIOS_KEY = '@gtsconect:funcionarios_v1';
+
+const PROGRESSO_POR_STATUS: Record<StatusProjeto, number> = {
+  Planejamento: 15,
+  'Em Desenvolvimento': 55,
+  Testes: 85,
+  Entregue: 100,
+  Pausado: 30,
+};
 
 export default function Projetos() {
   const [projetos, setProjetos] = useState<Projeto[]>([]);
@@ -62,10 +80,12 @@ export default function Projetos() {
   const [modalAberto, setModalAberto] = useState(false);
   const [projetoSendoEditado, setProjetoSendoEditado] = useState<string | null>(null);
 
-  // Usuário logado carregado apenas no cliente após montagem
   const [usuarioLogado, setUsuarioLogado] = useState<any>(null);
   const [ehAdminGeral, setEhAdminGeral] = useState<boolean>(true);
   const [montado, setMontado] = useState<boolean>(false);
+
+  const [carregandoLista, setCarregandoLista] = useState(false);
+  const [erroLista, setErroLista] = useState('');
 
   // Estados do Formulário
   const [clienteId, setClienteId] = useState('');
@@ -79,12 +99,14 @@ export default function Projetos() {
   const [parcelas, setParcelas] = useState('1');
   const [dataInicio, setDataInicio] = useState('');
   const [dataFim, setDataFim] = useState('');
-  const [status, setStatus] = useState<'Planejamento' | 'Em Desenvolvimento' | 'Testes' | 'Entregue' | 'Pausado'>('Planejamento');
+  const [status, setStatus] = useState<StatusProjeto>('Planejamento');
+  const [etapaAtual, setEtapaAtual] = useState('Levantamento de requisitos');
+  const [progresso, setProgresso] = useState('15');
 
   const [erro, setErro] = useState('');
   const [sucesso, setSucesso] = useState('');
 
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
+  const apiUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000').replace(/\/+$/, '');
 
   const getAuthHeaders = useCallback(() => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
@@ -98,10 +120,11 @@ export default function Projetos() {
     try {
       const res = await fetch(`${apiUrl}/api/clientes`, {
         headers: getAuthHeaders(),
+        cache: 'no-store',
       });
       if (res.ok) {
         const dados = await res.json();
-        setClientes(dados || []);
+        setClientes(Array.isArray(dados) ? dados : dados?.clientes || []);
       }
     } catch (err) {
       console.error('Erro ao buscar clientes para o select:', err);
@@ -118,6 +141,7 @@ export default function Projetos() {
 
       const res = await fetch(`${apiUrl}/api/funcionarios`, {
         headers: getAuthHeaders(),
+        cache: 'no-store',
       });
       if (res.ok) {
         const dados = await res.json();
@@ -131,16 +155,25 @@ export default function Projetos() {
   }, [apiUrl, getAuthHeaders]);
 
   const carregarProjetos = useCallback(async () => {
+    setCarregandoLista(true);
+    setErroLista('');
     try {
       const res = await fetch(`${apiUrl}/api/projetos`, {
         headers: getAuthHeaders(),
+        cache: 'no-store',
       });
-      if (res.ok) {
-        const dados = await res.json();
-        setProjetos(dados || []);
+      const dados = await res.json().catch(() => null);
+      if (!res.ok) {
+        setErroLista(dados?.erro || `Falha ao buscar projetos (HTTP ${res.status}).`);
+        setProjetos([]);
+        return;
       }
+      setProjetos(Array.isArray(dados) ? dados : dados?.projetos || []);
     } catch (err) {
       console.error('Erro ao buscar projetos:', err);
+      setErroLista('Não foi possível conectar ao servidor de projetos.');
+    } finally {
+      setCarregandoLista(false);
     }
   }, [apiUrl, getAuthHeaders]);
 
@@ -163,7 +196,6 @@ export default function Projetos() {
     carregarProjetos();
   }, [carregarClientes, carregarFuncionarios, carregarProjetos]);
 
-  // Filtra projetos caso o usuário logado seja um funcionário específico
   const projetosVisiveis = useMemo(() => {
     if (!montado || ehAdminGeral || !usuarioLogado) return projetos;
 
@@ -177,9 +209,7 @@ export default function Projetos() {
         (nomeUsuario && f.nome && f.nome.trim().toLowerCase() === nomeUsuario)
     );
 
-    const idsVinculados = new Set(
-      [idUsuario, funcCorrespondente?._id].filter(Boolean)
-    );
+    const idsVinculados = new Set([idUsuario, funcCorrespondente?._id].filter(Boolean));
     const nomesVinculados = new Set(
       [nomeUsuario, String(funcCorrespondente?.nome || '').trim().toLowerCase()].filter(Boolean)
     );
@@ -208,6 +238,11 @@ export default function Projetos() {
     );
   };
 
+  const handleStatusChange = (novoStatus: StatusProjeto) => {
+    setStatus(novoStatus);
+    setProgresso(String(PROGRESSO_POR_STATUS[novoStatus]));
+  };
+
   const abrirModalCadastro = () => {
     setProjetoSendoEditado(null);
     setClienteId('');
@@ -222,6 +257,8 @@ export default function Projetos() {
     setDataInicio('');
     setDataFim('');
     setStatus('Planejamento');
+    setEtapaAtual('Levantamento de requisitos');
+    setProgresso('15');
     setErro('');
     setSucesso('');
     setModalAberto(true);
@@ -229,25 +266,33 @@ export default function Projetos() {
 
   const abrirModalEdicao = (projeto: Projeto) => {
     setProjetoSendoEditado(projeto._id);
-    setClienteId(projeto.clienteId);
+    setClienteId(projeto.clienteId || '');
 
-    const idsIniciais = Array.isArray(projeto.funcionarioIds) && projeto.funcionarioIds.length > 0
-      ? projeto.funcionarioIds
-      : projeto.funcionarioId
-        ? [projeto.funcionarioId]
-        : [];
+    const idsIniciais =
+      Array.isArray(projeto.funcionarioIds) && projeto.funcionarioIds.length > 0
+        ? projeto.funcionarioIds
+        : projeto.funcionarioId
+          ? [projeto.funcionarioId]
+          : [];
     setFuncionarioIds(idsIniciais);
 
     setNomeProjeto(projeto.nomeProjeto);
     setDescricao(projeto.descricao);
     setCategoria(projeto.categoria);
     setObservacao(projeto.observacao || '');
-    setValorTotal(String(projeto.valorTotal));
+    setValorTotal(String(projeto.valorTotal ?? ''));
     setValorEntrada(projeto.valorEntrada ? String(projeto.valorEntrada) : '');
     setParcelas(projeto.parcelas ? String(projeto.parcelas) : '1');
     setDataInicio(projeto.dataInicio ? projeto.dataInicio.split('T')[0] : '');
     setDataFim(projeto.dataFim ? projeto.dataFim.split('T')[0] : '');
-    setStatus(projeto.status);
+    const st = projeto.status || 'Planejamento';
+    setStatus(st);
+    setEtapaAtual(projeto.etapaAtual || st);
+    setProgresso(
+      Number.isFinite(Number(projeto.progresso))
+        ? String(projeto.progresso)
+        : String(PROGRESSO_POR_STATUS[st])
+    );
     setErro('');
     setSucesso('');
     setModalAberto(true);
@@ -263,8 +308,10 @@ export default function Projetos() {
       return;
     }
 
+    const clienteSelecionado = clientes.find((c) => c._id === clienteId);
     const selecionados = funcionarios.filter((f) => funcionarioIds.includes(f._id));
     const nomesSelecionados = selecionados.map((f) => f.nome);
+    const pctNum = Math.max(0, Math.min(100, Number(progresso) || 0));
 
     const ehEdicao = !!projetoSendoEditado;
     const urlFinal = ehEdicao
@@ -278,6 +325,7 @@ export default function Projetos() {
         headers: getAuthHeaders(),
         body: JSON.stringify({
           clienteId,
+          clienteNome: clienteSelecionado?.nome || '',
           funcionarioIds,
           funcionariosNomes: nomesSelecionados,
           funcionarioId: funcionarioIds[0] || null,
@@ -292,6 +340,8 @@ export default function Projetos() {
           dataInicio,
           dataFim,
           status,
+          etapaAtual: etapaAtual.trim() || status,
+          progresso: pctNum,
         }),
       });
 
@@ -356,15 +406,15 @@ export default function Projetos() {
       ? 'Controle escopos, categorias, equipe alocada, prazos e financeiro.'
       : 'Seus projetos vinculados para desenvolvimento e acompanhamento.';
 
-  const tituloLista = !montado || ehAdminGeral
-    ? `Projetos Ativos (${projetosVisiveis.length})`
-    : `Meus Projetos (${projetosVisiveis.length})`;
+  const tituloLista =
+    !montado || ehAdminGeral
+      ? `Projetos Ativos (${projetosVisiveis.length})`
+      : `Meus Projetos (${projetosVisiveis.length})`;
 
   return (
     <Navbar>
       <div className="w-full min-h-screen bg-gray-50 p-6 md:p-8">
         <div className="max-w-full mx-auto space-y-8">
-          {/* Cabeçalho */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-gray-200 pb-5">
             <div className="flex items-center gap-3">
               <div className="p-2.5 bg-blue-600 text-white rounded-xl shadow-md shadow-blue-500/10">
@@ -387,7 +437,6 @@ export default function Projetos() {
             )}
           </div>
 
-          {/* CARD MODAL FLUTUANTE */}
           {modalAberto && (
             <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 z-50 overflow-y-auto">
               <div className="bg-white w-full max-w-4xl rounded-2xl border border-gray-200 shadow-2xl overflow-hidden my-8">
@@ -536,7 +585,7 @@ export default function Projetos() {
                             <select
                               className="w-full pl-9 pr-4 py-2 bg-gray-50 border border-gray-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 text-sm appearance-none"
                               value={status}
-                              onChange={(e) => setStatus(e.target.value as any)}
+                              onChange={(e) => handleStatusChange(e.target.value as StatusProjeto)}
                             >
                               <option value="Planejamento">Planejamento</option>
                               <option value="Em Desenvolvimento">Em Desenvolvimento</option>
@@ -545,6 +594,32 @@ export default function Projetos() {
                               <option value="Pausado">Pausado</option>
                             </select>
                           </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-xs font-medium text-gray-600">Etapa Atual (App)</label>
+                          <input
+                            type="text"
+                            className="w-full mt-1 px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 text-sm"
+                            placeholder="Ex: Páginas internas"
+                            value={etapaAtual}
+                            onChange={(e) => setEtapaAtual(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-medium text-gray-600 flex items-center gap-1">
+                            <Gauge size={13} className="text-blue-600" /> Progresso (%)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            className="w-full mt-1 px-3.5 py-2 bg-gray-50 border border-gray-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500 text-sm"
+                            value={progresso}
+                            onChange={(e) => setProgresso(e.target.value)}
+                          />
                         </div>
                       </div>
                     </div>
@@ -658,13 +733,20 @@ export default function Projetos() {
             </div>
           )}
 
-          {/* LISTAGEM EM CARDS */}
           <div className="space-y-4">
             <h2 className="text-base font-bold text-gray-950">{tituloLista}</h2>
+
+            {erroLista && (
+              <div className="flex items-center gap-2 p-3.5 text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl">
+                <ShieldAlert size={16} className="shrink-0" />
+                <span>{erroLista}</span>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
               {projetosVisiveis.map((proj) => {
                 const equipe = obterEquipeDoProjeto(proj);
+                const pct = Math.max(0, Math.min(100, Number(proj.progresso ?? PROGRESSO_POR_STATUS[proj.status] ?? 0)));
 
                 return (
                   <div
@@ -679,7 +761,7 @@ export default function Projetos() {
                           </span>
                           <h3 className="font-bold text-gray-950 text-base mt-1.5">{proj.nomeProjeto}</h3>
                           <p className="text-xs text-gray-400 font-medium flex items-center gap-1 mt-0.5">
-                            <User size={12} /> {proj.clienteNome}
+                            <User size={12} /> {proj.clienteNome || 'Cliente não vinculado'}
                           </p>
                         </div>
 
@@ -703,7 +785,16 @@ export default function Projetos() {
                         )}
                       </div>
 
-                      {/* Funcionário(s) no projeto */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-gray-500">
+                          <span>Etapa: {proj.etapaAtual || proj.status}</span>
+                          <span className="font-bold text-gray-800">{pct}%</span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-gray-100 overflow-hidden">
+                          <div className="h-full bg-blue-600 rounded-full" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[11px] font-semibold text-gray-500 inline-flex items-center gap-1">
                           <Users size={12} className="text-blue-600" /> Equipe:
@@ -753,7 +844,7 @@ export default function Projetos() {
                         <div>
                           <p className="text-[10px] uppercase font-bold text-gray-400">Valor Total</p>
                           <p className="text-sm font-extrabold text-gray-950">
-                            R$ {proj.valorTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                            R$ {Number(proj.valorTotal || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                           </p>
                         </div>
                       ) : (
@@ -771,11 +862,13 @@ export default function Projetos() {
                 );
               })}
 
-              {projetosVisiveis.length === 0 && (
+              {projetosVisiveis.length === 0 && !erroLista && (
                 <div className="col-span-full text-center py-12 bg-white border border-gray-200 rounded-2xl text-gray-400 text-xs font-medium">
-                  {ehAdminGeral
-                    ? 'Nenhum projeto cadastrado no momento. Clique em "Criar Novo Projeto" para começar!'
-                    : 'Nenhum projeto vinculado ao seu usuário no momento.'}
+                  {carregandoLista
+                    ? 'Carregando projetos...'
+                    : ehAdminGeral
+                      ? 'Nenhum projeto cadastrado no momento. Clique em "Criar Novo Projeto" para começar!'
+                      : 'Nenhum projeto vinculado ao seu usuário no momento.'}
                 </div>
               )}
             </div>

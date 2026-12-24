@@ -15,6 +15,14 @@ import {
 
 const STORAGE_CREDENCIAIS_KEY = '@gtsconect:credenciais_salvas';
 const STORAGE_FUNCIONARIOS_KEY = '@gtsconect:funcionarios_v1';
+const BLOQUEIO_REDIRECT_KEY = '@gtsconect:skip_auto_redirect';
+
+function pareceJwtValido(token: string | null): boolean {
+  if (!token) return false;
+  const limpo = token.trim();
+  if (!limpo || limpo === 'null' || limpo === 'undefined') return false;
+  return limpo.split('.').length === 3;
+}
 
 export default function Login() {
   const [email, setEmail] = useState<string>('');
@@ -23,28 +31,69 @@ export default function Login() {
   const [mostrarSenha, setMostrarSenha] = useState<boolean>(false);
   const [erro, setErro] = useState<string>('');
   const [carregando, setCarregando] = useState<boolean>(false);
+  const [verificandoSessao, setVerificandoSessao] = useState<boolean>(true);
 
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
+  const apiUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000').replace(/\/+$/, '');
 
   useEffect(() => {
-    try {
-      const tokenExistente = localStorage.getItem('token');
-      if (tokenExistente) {
-        window.location.href = '/dashboard';
-        return;
-      }
+    let ativo = true;
 
-      const salvasRaw = localStorage.getItem(STORAGE_CREDENCIAIS_KEY);
-      if (salvasRaw) {
-        const salvas = JSON.parse(salvasRaw);
-        if (salvas?.email) setEmail(salvas.email);
-        if (salvas?.senha) setSenha(salvas.senha);
-        setLembrarDispositivo(true);
+    const verificarSessao = async () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const forcouLogout = params.get('logout') === '1';
+        const skipAuto = sessionStorage.getItem(BLOQUEIO_REDIRECT_KEY) === '1';
+
+        if (forcouLogout || skipAuto) {
+          localStorage.removeItem('token');
+          sessionStorage.removeItem(BLOQUEIO_REDIRECT_KEY);
+          if (params.get('motivo') === 'sessao_expirada' && ativo) {
+            setErro('Sua sessão expirou ou é inválida. Faça login novamente.');
+          }
+        } else {
+          const tokenExistente = localStorage.getItem('token');
+          if (pareceJwtValido(tokenExistente)) {
+            // Confirma o token no backend antes de redirecionar para evitar loop com /dashboard
+            const check = await fetch(`${apiUrl}/api/projetos`, {
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${tokenExistente}`,
+                'Cache-Control': 'no-store',
+              },
+            });
+
+            if (check.ok) {
+              window.location.replace('/dashboard');
+              return;
+            }
+
+            if (check.status === 401 || check.status === 403) {
+              localStorage.removeItem('token');
+            }
+          } else if (tokenExistente) {
+            localStorage.removeItem('token');
+          }
+        }
+
+        const salvasRaw = localStorage.getItem(STORAGE_CREDENCIAIS_KEY);
+        if (salvasRaw && ativo) {
+          const salvas = JSON.parse(salvasRaw);
+          if (salvas?.email) setEmail(salvas.email);
+          if (salvas?.senha) setSenha(salvas.senha);
+          setLembrarDispositivo(true);
+        }
+      } catch {
+        // ignora erro de leitura ou rede na checagem inicial
+      } finally {
+        if (ativo) setVerificandoSessao(false);
       }
-    } catch {
-      // ignora erro de leitura do storage
-    }
-  }, []);
+    };
+
+    verificarSessao();
+    return () => {
+      ativo = false;
+    };
+  }, [apiUrl]);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -62,10 +111,14 @@ export default function Login() {
         body: JSON.stringify({ email: emailNormalizado, senha }),
       });
 
-      const dados = await resposta.json();
+      const dados = await resposta.json().catch(() => ({}));
 
       if (!resposta.ok) {
         throw new Error(dados.erro || 'Erro ao tentar fazer login.');
+      }
+
+      if (!pareceJwtValido(dados?.token)) {
+        throw new Error('Resposta de autenticação inválida do servidor.');
       }
 
       if (lembrarDispositivo) {
@@ -112,17 +165,17 @@ export default function Login() {
         // segue com o retorno da API
       }
 
+      sessionStorage.removeItem(BLOQUEIO_REDIRECT_KEY);
       localStorage.setItem('token', dados.token);
       localStorage.setItem('@gtsconect:usuario', JSON.stringify(usuarioFinal));
 
-      window.location.href = '/dashboard';
+      window.location.replace('/dashboard');
     } catch (err) {
       if (err instanceof Error) {
         setErro(err.message);
       } else {
         setErro('Não foi possível conectar ao servidor.');
       }
-    } finally {
       setCarregando(false);
     }
   };
@@ -130,6 +183,17 @@ export default function Login() {
   const linkRecuperarSenha = email.trim()
     ? `/recuperar-senha?email=${encodeURIComponent(email.trim().toLowerCase())}`
     : '/recuperar-senha';
+
+  if (verificandoSessao) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-gray-50 text-gray-700">
+        <div className="flex items-center gap-2.5 text-sm font-medium">
+          <Loader2 className="animate-spin text-blue-600" size={20} />
+          <span>Verificando sessão...</span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen bg-gray-50 text-gray-900">
