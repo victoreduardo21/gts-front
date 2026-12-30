@@ -18,6 +18,7 @@ import {
   MessageCircle,
   Mail,
   ListTodo,
+  Megaphone,
 } from 'lucide-react';
 
 interface LayoutProps {
@@ -51,6 +52,7 @@ export const ROTAS_GERENTE = [
   '/pipeline',
   '/agendamentos',
   '/tarefas',
+  '/novidades',
 ];
 
 export function resolverPerfilUsuario(usuario: UsuarioSessao | null): PerfilUsuario {
@@ -125,6 +127,7 @@ export default function SistemaLayout({ children }: LayoutProps) {
     { nome: 'E-mail', rota: '/email', icone: <Mail size={18} /> },
     { nome: 'Agendamentos', rota: '/agendamentos', icone: <CalendarDays size={18} /> },
     { nome: 'Tarefas', rota: '/tarefas', icone: <ListTodo size={18} /> },
+    { nome: 'Novidades', rota: '/novidades', icone: <Megaphone size={18} /> },
     { nome: 'Financeiro', rota: '/financeiro', icone: <DollarSign size={18} /> },
     { nome: 'Minha Conta', rota: '/configuracao', icone: <Settings size={18} /> },
   ];

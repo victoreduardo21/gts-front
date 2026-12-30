@@ -22,14 +22,30 @@ import {
   Circle,
   X,
   Pencil,
+  Users,
+  Briefcase,
+  Video,
+  Check,
 } from 'lucide-react';
 
 export type StatusTarefa = 'a_fazer' | 'em_andamento' | 'concluida';
+export type EscopoTarefa = 'interna' | 'cliente';
+
+interface ClienteOpcao {
+  _id: string;
+  nome: string;
+  nomeEmpresa?: string;
+}
 
 interface Tarefa {
   _id: string;
   usuarioId?: string;
   usuarioEmail?: string;
+  escopo: EscopoTarefa;
+  clienteId?: string;
+  clienteNome?: string;
+  projetoNome?: string;
+  responsavel?: 'voce' | 'gts';
   titulo: string;
   descricao?: string;
   data: string;
@@ -40,8 +56,20 @@ interface Tarefa {
   concluida?: boolean;
 }
 
+interface Reuniao {
+  _id: string;
+  clienteId: string;
+  clienteNome: string;
+  titulo: string;
+  data: string;
+  horario?: string;
+  confirmada: boolean;
+}
+
 const CATEGORIAS = ['Geral', 'Prospecção', 'Desenvolvimento', 'Reunião', 'Financeiro'];
-const STORAGE_TAREFAS_PREFIX = '@gtsconect:tarefas_kanban_v1';
+const STORAGE_INTERNAS_PREFIX = '@gtsconect:tarefas_internas_v1';
+const STORAGE_CLIENTES_PREFIX = '@gtsconect:tarefas_clientes_v1';
+const STORAGE_REUNIOES_PREFIX = '@gtsconect:reunioes_v1';
 
 const COLUNAS: {
   id: StatusTarefa;
@@ -92,22 +120,40 @@ function obterToken(): string | null {
 }
 
 export default function TarefasKanbanPage() {
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
+  const apiUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000').replace(/\/+$/, '');
 
   const [hoje, setHoje] = useState<string>('');
   const [usuarioLogado, setUsuarioLogado] = useState<any>(null);
-  const [storageKeyUsuario, setStorageKeyUsuario] = useState<string>('');
+  const [userScopeId, setUserScopeId] = useState<string>('anonimo');
+
+  // Separação principal: agenda interna vs tarefas vinculadas a clientes
+  const [abaAtiva, setAbaAtiva] = useState<EscopoTarefa>('interna');
+  const [clientes, setClientes] = useState<ClienteOpcao[]>([]);
+  const [filtroClienteId, setFiltroClienteId] = useState<string>('todos');
 
   const [tarefas, setTarefas] = useState<Tarefa[]>([]);
+  const [reunioes, setReunioes] = useState<Reuniao[]>([]);
   const [carregando, setCarregando] = useState<boolean>(true);
   const [salvando, setSalvando] = useState<boolean>(false);
   const [erro, setErro] = useState<string>('');
+  const [avisoSync, setAvisoSync] = useState<string>('');
 
-  // Modal de criação/edição
+  // Modal de criação/edição de tarefa
   const [modalAberto, setModalAberto] = useState<boolean>(false);
   const [editandoId, setEditandoId] = useState<string | null>(null);
 
-  // Campos do formulário
+  // Modal de reunião
+  const [modalReuniaoAberto, setModalReuniaoAberto] = useState<boolean>(false);
+  const [reuniaoClienteId, setReuniaoClienteId] = useState<string>('');
+  const [reuniaoTitulo, setReuniaoTitulo] = useState<string>('Reunião de alinhamento');
+  const [reuniaoData, setReuniaoData] = useState<string>('');
+  const [reuniaoHorario, setReuniaoHorario] = useState<string>('');
+
+  // Campos do formulário de tarefa
+  const [escopoForm, setEscopoForm] = useState<EscopoTarefa>('interna');
+  const [clienteIdForm, setClienteIdForm] = useState<string>('');
+  const [projetoNomeForm, setProjetoNomeForm] = useState<string>('');
+  const [responsavelForm, setResponsavelForm] = useState<'voce' | 'gts'>('voce');
   const [titulo, setTitulo] = useState<string>('');
   const [descricao, setDescricao] = useState<string>('');
   const [data, setData] = useState<string>('');
@@ -124,88 +170,169 @@ export default function TarefasKanbanPage() {
   const [tarefaArrastandoId, setTarefaArrastandoId] = useState<string | null>(null);
   const [colunaHover, setColunaHover] = useState<StatusTarefa | null>(null);
 
-  const normalizarTarefa = useCallback(
-    (item: any): Tarefa => ({
+  const normalizarTarefa = useCallback((item: any): Tarefa => {
+    const escopo: EscopoTarefa =
+      item?.escopo === 'cliente' || Boolean(item?.clienteId) ? 'cliente' : 'interna';
+    return {
       ...item,
+      _id: String(item?._id || item?.id || ''),
+      escopo,
+      clienteId: item?.clienteId ? String(item.clienteId) : '',
+      clienteNome: item?.clienteNome ? String(item.clienteNome) : '',
+      projetoNome: item?.projetoNome ? String(item.projetoNome) : '',
+      responsavel: item?.responsavel === 'gts' ? 'gts' : 'voce',
       status: item.status || (item.concluida ? 'concluida' : 'a_fazer'),
-    }),
-    []
-  );
-
-  const filtrarTarefasDaConta = useCallback((lista: Tarefa[], user: any): Tarefa[] => {
-    if (!user) return lista;
-
-    const userId = String(user.id || user._id || '').trim();
-    const userEmail = String(user.email || '').trim().toLowerCase();
-
-    return lista.filter((item) => {
-      const donoId = String(item.usuarioId || '').trim();
-      const donoEmail = String(item.usuarioEmail || '').trim().toLowerCase();
-
-      if (!donoId && !donoEmail) return true;
-
-      return (userId && donoId === userId) || (userEmail && donoEmail === userEmail);
-    });
+    };
   }, []);
 
-  const salvarCacheLocal = useCallback(
-    (lista: Tarefa[], chave = storageKeyUsuario) => {
-      if (!chave) return;
+  const salvarCacheTarefas = useCallback(
+    (lista: Tarefa[], scopeId = userScopeId) => {
       try {
-        localStorage.setItem(chave, JSON.stringify(lista));
+        const internas = lista.filter((t) => t.escopo === 'interna');
+        const deClientes = lista.filter((t) => t.escopo === 'cliente');
+        localStorage.setItem(`${STORAGE_INTERNAS_PREFIX}:${scopeId}`, JSON.stringify(internas));
+        localStorage.setItem(`${STORAGE_CLIENTES_PREFIX}:${scopeId}`, JSON.stringify(deClientes));
       } catch {
         // ignora erro de storage
       }
     },
-    [storageKeyUsuario]
+    [userScopeId]
   );
 
-  const carregarTarefas = useCallback(
-    async (user: any, chaveStorage: string) => {
+  const salvarCacheReunioes = useCallback(
+    (lista: Reuniao[], scopeId = userScopeId) => {
+      try {
+        localStorage.setItem(`${STORAGE_REUNIOES_PREFIX}:${scopeId}`, JSON.stringify(lista));
+      } catch {
+        // ignora erro de storage
+      }
+    },
+    [userScopeId]
+  );
+
+  const carregarDados = useCallback(
+    async (user: any, scopeId: string) => {
       try {
         setErro('');
+        setAvisoSync('');
+        const token = obterToken();
+        const headers: Record<string, string> = token
+          ? { Authorization: `Bearer ${token}` }
+          : {};
 
-        if (chaveStorage) {
-          const cacheRaw = localStorage.getItem(chaveStorage);
-          if (cacheRaw) {
-            const parsed = JSON.parse(cacheRaw);
-            if (Array.isArray(parsed)) {
-              setTarefas(filtrarTarefasDaConta(parsed.map(normalizarTarefa), user));
-            }
+        // Cache local apenas como apoio inicial (nunca substitui estado real do banco quando API responde)
+        const cache: Tarefa[] = [];
+        try {
+          const intRaw = localStorage.getItem(`${STORAGE_INTERNAS_PREFIX}:${scopeId}`);
+          if (intRaw) {
+            const parsed = JSON.parse(intRaw);
+            if (Array.isArray(parsed)) cache.push(...parsed.map(normalizarTarefa));
           }
+          const cliRaw = localStorage.getItem(`${STORAGE_CLIENTES_PREFIX}:${scopeId}`);
+          if (cliRaw) {
+            const parsed = JSON.parse(cliRaw);
+            if (Array.isArray(parsed)) cache.push(...parsed.map(normalizarTarefa));
+          }
+          if (cache.length > 0) setTarefas(cache);
+
+          const reunRaw = localStorage.getItem(`${STORAGE_REUNIOES_PREFIX}:${scopeId}`);
+          if (reunRaw) {
+            const parsedReun = JSON.parse(reunRaw);
+            if (Array.isArray(parsedReun)) setReunioes(parsedReun);
+          }
+        } catch {
+          // ignora cache inválido
         }
 
-        const token = obterToken();
-        const res = await fetch(`${apiUrl}/api/tarefas`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        // Busca clientes para vínculo
+        const resClientes = await fetch(`${apiUrl}/api/clientes`, {
+          headers,
+          cache: 'no-store',
         });
+        if (resClientes.ok) {
+          const dataCli = await resClientes.json().catch(() => []);
+          const listaCli = Array.isArray(dataCli?.clientes)
+            ? dataCli.clientes
+            : Array.isArray(dataCli)
+              ? dataCli
+              : [];
+          setClientes(
+            listaCli.map((c: any) => ({
+              _id: String(c._id || c.id),
+              nome: String(c.nome || c.nomeEmpresa || 'Cliente'),
+              nomeEmpresa: c.nomeEmpresa ? String(c.nomeEmpresa) : undefined,
+            }))
+          );
+        }
 
-        if (res.ok) {
-          const lista = await res.json();
+        // Busca tarefas no banco
+        const resTarefas = await fetch(`${apiUrl}/api/tarefas`, {
+          headers,
+          cache: 'no-store',
+        });
+        if (resTarefas.ok) {
+          const lista = await resTarefas.json().catch(() => []);
           if (Array.isArray(lista)) {
-            const pessoais = filtrarTarefasDaConta(lista.map(normalizarTarefa), user);
-            setTarefas(pessoais);
-            salvarCacheLocal(pessoais, chaveStorage);
+            const userId = String(user?.id || user?._id || '').trim();
+            const userEmail = String(user?.email || '').trim().toLowerCase();
+
+            const filtradas = lista.map(normalizarTarefa).filter((item) => {
+              if (item.escopo === 'cliente') return true;
+              const donoId = String(item.usuarioId || '').trim();
+              const donoEmail = String(item.usuarioEmail || '').trim().toLowerCase();
+              if (!donoId && !donoEmail) return true;
+              return (userId && donoId === userId) || (userEmail && donoEmail === userEmail);
+            });
+
+            setTarefas(filtradas);
+            salvarCacheTarefas(filtradas, scopeId);
           }
         } else {
-          const bodyErr = await res.json().catch(() => ({}));
-          if (bodyErr?.erro) {
-            setErro(`API (/api/tarefas): ${bodyErr.erro}`);
-          }
+          const errBody = await resTarefas.json().catch(() => ({}));
+          setErro(
+            errBody?.erro ||
+              `Falha ao carregar tarefas do banco (HTTP ${resTarefas.status}). Verifique a sessão.`
+          );
+        }
+
+        // Busca reuniões (se rota existir)
+        const resReun = await fetch(`${apiUrl}/api/reunioes`, {
+          headers,
+          cache: 'no-store',
+        });
+        if (resReun.ok) {
+          const dataReun = await resReun.json().catch(() => []);
+          const listaReun = Array.isArray(dataReun?.reunioes)
+            ? dataReun.reunioes
+            : Array.isArray(dataReun)
+              ? dataReun
+              : [];
+          const normalizadas: Reuniao[] = listaReun.map((r: any, idx: number) => ({
+            _id: String(r._id || r.id || `reun-${idx}`),
+            clienteId: String(r.clienteId || ''),
+            clienteNome: String(r.clienteNome || 'Cliente'),
+            titulo: String(r.titulo || 'Reunião de alinhamento'),
+            data: String(r.data || getHojeLocal()),
+            horario: r.horario ? String(r.horario) : undefined,
+            confirmada: Boolean(r.confirmada),
+          }));
+          setReunioes(normalizadas);
+          salvarCacheReunioes(normalizadas, scopeId);
         }
       } catch {
-        setErro('Não foi possível conectar ao back-end para carregar as tarefas.');
+        setErro('Não foi possível conectar ao back-end para sincronizar tarefas.');
       } finally {
         setCarregando(false);
       }
     },
-    [apiUrl, filtrarTarefasDaConta, normalizarTarefa, salvarCacheLocal]
+    [apiUrl, normalizarTarefa, salvarCacheReunioes, salvarCacheTarefas]
   );
 
   useEffect(() => {
     const dataAtual = getHojeLocal();
     setHoje(dataAtual);
     setData(dataAtual);
+    setReuniaoData(dataAtual);
 
     let userParsed: any = null;
     try {
@@ -218,22 +345,26 @@ export default function TarefasKanbanPage() {
       // ignora erro de leitura
     }
 
-    const identificadorUnico =
-      userParsed?.id || userParsed?._id || userParsed?.email || 'anonimo';
-    const chavePessoal = `${STORAGE_TAREFAS_PREFIX}:${String(identificadorUnico).toLowerCase()}`;
-    setStorageKeyUsuario(chavePessoal);
+    const identificadorUnico = String(
+      userParsed?.id || userParsed?._id || userParsed?.email || 'anonimo'
+    ).toLowerCase();
+    setUserScopeId(identificadorUnico);
 
-    carregarTarefas(userParsed, chavePessoal);
-  }, [carregarTarefas]);
+    carregarDados(userParsed, identificadorUnico);
+  }, [carregarDados]);
 
   const abrirModalNova = (statusInicial: StatusTarefa = 'a_fazer') => {
     setEditandoId(null);
+    setEscopoForm(abaAtiva);
+    setClienteIdForm(filtroClienteId !== 'todos' ? filtroClienteId : clientes[0]?._id || '');
+    setProjetoNomeForm('');
+    setResponsavelForm('voce');
     setTitulo('');
     setDescricao('');
     setData(hoje || getHojeLocal());
     setHorario('');
     setPrioridade('media');
-    setCategoria('Geral');
+    setCategoria(abaAtiva === 'cliente' ? 'Desenvolvimento' : 'Geral');
     setStatusForm(statusInicial);
     setErro('');
     setModalAberto(true);
@@ -241,6 +372,10 @@ export default function TarefasKanbanPage() {
 
   const abrirModalEditar = (t: Tarefa) => {
     setEditandoId(t._id);
+    setEscopoForm(t.escopo);
+    setClienteIdForm(t.clienteId || '');
+    setProjetoNomeForm(t.projetoNome || '');
+    setResponsavelForm(t.responsavel || 'voce');
     setTitulo(t.titulo);
     setDescricao(t.descricao || '');
     setData(t.data || hoje || getHojeLocal());
@@ -256,15 +391,27 @@ export default function TarefasKanbanPage() {
     e.preventDefault();
     if (!titulo.trim()) return;
 
+    if (escopoForm === 'cliente' && !clienteIdForm) {
+      setErro('Selecione o cliente para vincular esta tarefa.');
+      return;
+    }
+
     setSalvando(true);
     setErro('');
+    setAvisoSync('');
 
+    const clienteSelecionado = clientes.find((c) => c._id === clienteIdForm);
     const userId = usuarioLogado?.id || usuarioLogado?._id || '';
     const userEmail = usuarioLogado?.email || '';
 
     const payload = {
       usuarioId: userId,
       usuarioEmail: userEmail,
+      escopo: escopoForm,
+      clienteId: escopoForm === 'cliente' ? clienteIdForm : '',
+      clienteNome: escopoForm === 'cliente' ? clienteSelecionado?.nome || '' : '',
+      projetoNome: escopoForm === 'cliente' ? projetoNomeForm.trim() : '',
+      responsavel: escopoForm === 'cliente' ? responsavelForm : 'voce',
       titulo: titulo.trim(),
       descricao: descricao.trim(),
       data: data || hoje || getHojeLocal(),
@@ -277,64 +424,103 @@ export default function TarefasKanbanPage() {
 
     try {
       const token = obterToken();
+      if (!token) {
+        throw new Error('Token de autenticação não encontrado. Faça login novamente.');
+      }
+
+      const headers = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
 
       if (editandoId) {
-        if (!editandoId.startsWith('local-')) {
-          const res = await fetch(`${apiUrl}/api/tarefas/${editandoId}`, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            },
-            body: JSON.stringify(payload),
-          });
-
-          if (!res.ok) {
-            const errData = await res.json().catch(() => ({}));
-            throw new Error(errData.erro || `Falha ao atualizar no banco (HTTP ${res.status}).`);
-          }
-
-          const atualizada = normalizarTarefa(await res.json());
-          setTarefas((prev) => {
-            const lista = prev.map((t) => (t._id === editandoId ? atualizada : t));
-            salvarCacheLocal(lista);
-            return lista;
-          });
-        } else {
-          setTarefas((prev) => {
-            const lista = prev.map((t) => (t._id === editandoId ? { ...t, ...payload } : t));
-            salvarCacheLocal(lista);
-            return lista;
-          });
+        const res = await fetch(`${apiUrl}/api/tarefas/${editandoId}`, {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify(payload),
+        });
+        const errData = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(errData.erro || `Falha ao atualizar no banco (HTTP ${res.status}).`);
         }
+        const atualizada = normalizarTarefa(errData);
+        setTarefas((prev) => {
+          const lista = prev.map((t) => (t._id === editandoId ? atualizada : t));
+          salvarCacheTarefas(lista);
+          return lista;
+        });
       } else {
         const res = await fetch(`${apiUrl}/api/tarefas`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
+          headers,
           body: JSON.stringify(payload),
         });
-
+        const dataRes = await res.json().catch(() => ({}));
         if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.erro || `Falha ao salvar no banco (HTTP ${res.status}).`);
+          throw new Error(dataRes.erro || `Falha ao salvar no banco (HTTP ${res.status}).`);
         }
-
-        const criada = normalizarTarefa(await res.json());
+        const criada = normalizarTarefa(dataRes);
         setTarefas((prev) => {
           const lista = [criada, ...prev];
-          salvarCacheLocal(lista);
+          salvarCacheTarefas(lista);
           return lista;
         });
       }
 
+      setAbaAtiva(escopoForm);
       setModalAberto(false);
     } catch (err: any) {
-      setErro(err?.message || 'Erro ao salvar tarefa no banco de dados.');
+      setErro(err?.message || 'Erro ao salvar tarefa no banco.');
     } finally {
       setSalvando(false);
+    }
+  };
+
+  const handleCriarReuniao = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!reuniaoClienteId || !reuniaoTitulo.trim()) return;
+
+    const clienteSel = clientes.find((c) => c._id === reuniaoClienteId);
+    const payload = {
+      clienteId: reuniaoClienteId,
+      clienteNome: clienteSel?.nome || 'Cliente',
+      titulo: reuniaoTitulo.trim(),
+      data: reuniaoData || hoje || getHojeLocal(),
+      horario: reuniaoHorario || undefined,
+    };
+
+    try {
+      const token = obterToken();
+      const res = await fetch(`${apiUrl}/api/reunioes`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (res.ok) {
+        const criada = await res.json().catch(() => null);
+        const nova: Reuniao = {
+          _id: String(criada?._id || criada?.id || `reun-${Date.now()}`),
+          clienteId: payload.clienteId,
+          clienteNome: payload.clienteNome,
+          titulo: payload.titulo,
+          data: payload.data,
+          horario: payload.horario,
+          confirmada: Boolean(criada?.confirmada),
+        };
+        const atualizadas = [nova, ...reunioes];
+        setReunioes(atualizadas);
+        salvarCacheReunioes(atualizadas);
+        setModalReuniaoAberto(false);
+        return;
+      }
+
+      setAvisoSync(`Não foi possível salvar a reunião no banco (HTTP ${res.status}).`);
+    } catch {
+      setAvisoSync('Sem conexão com o back-end para salvar a reunião.');
     }
   };
 
@@ -342,23 +528,24 @@ export default function TarefasKanbanPage() {
     const tarefaAtual = tarefas.find((t) => t._id === id);
     if (!tarefaAtual || tarefaAtual.status === novoStatus) return;
 
+    const estadoAnterior = tarefas;
     const listaAtualizada = tarefas.map((t) =>
       t._id === id
         ? { ...t, status: novoStatus, concluida: novoStatus === 'concluida' }
         : t
     );
     setTarefas(listaAtualizada);
-    salvarCacheLocal(listaAtualizada);
-
-    if (id.startsWith('local-')) return;
+    setAvisoSync('');
 
     try {
       const token = obterToken();
+      if (!token) throw new Error('Sessão expirada.');
+
       const res = await fetch(`${apiUrl}/api/tarefas/${id}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           status: novoStatus,
@@ -368,41 +555,43 @@ export default function TarefasKanbanPage() {
 
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        setErro(errData.erro || 'Não foi possível atualizar o status no banco.');
-        return;
+        throw new Error(errData.erro || `HTTP ${res.status}`);
       }
 
-      const servidorItem = normalizarTarefa(await res.json());
-      setTarefas((prev) => {
-        const novaLista = prev.map((t) => (t._id === id ? servidorItem : t));
-        salvarCacheLocal(novaLista);
-        return novaLista;
-      });
-    } catch {
-      setErro('Erro de conexão ao mover tarefa no banco.');
+      const atualizada = normalizarTarefa(await res.json());
+      const finalLista = listaAtualizada.map((t) => (t._id === id ? atualizada : t));
+      setTarefas(finalLista);
+      salvarCacheTarefas(finalLista);
+    } catch (err: any) {
+      setTarefas(estadoAnterior);
+      setAvisoSync(`Não foi possível mover a tarefa no banco: ${err?.message || 'erro'}.`);
     }
   };
 
   const handleExcluir = async (id: string) => {
+    const estadoAnterior = tarefas;
     const filtrada = tarefas.filter((t) => t._id !== id);
     setTarefas(filtrada);
-    salvarCacheLocal(filtrada);
-
-    if (id.startsWith('local-')) return;
+    setAvisoSync('');
 
     try {
       const token = obterToken();
+      if (!token) throw new Error('Sessão expirada.');
+
       const res = await fetch(`${apiUrl}/api/tarefas/${id}`, {
         method: 'DELETE',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: { Authorization: `Bearer ${token}` },
       });
 
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        setErro(errData.erro || 'Não foi possível excluir a tarefa no banco.');
+        throw new Error(errData.erro || `HTTP ${res.status}`);
       }
-    } catch {
-      setErro('Não foi possível sincronizar a exclusão com o servidor.');
+
+      salvarCacheTarefas(filtrada);
+    } catch (err: any) {
+      setTarefas(estadoAnterior);
+      setAvisoSync(`Não foi possível excluir no banco: ${err?.message || 'erro'}.`);
     }
   };
 
@@ -415,9 +604,7 @@ export default function TarefasKanbanPage() {
   const handleDragOver = (e: DragEvent<HTMLDivElement>, coluna: StatusTarefa) => {
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
-    if (colunaHover !== coluna) {
-      setColunaHover(coluna);
-    }
+    if (colunaHover !== coluna) setColunaHover(coluna);
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>, colunaDestino: StatusTarefa) => {
@@ -425,15 +612,23 @@ export default function TarefasKanbanPage() {
     const idArrastado = e.dataTransfer.getData('text/plain') || tarefaArrastandoId;
     setColunaHover(null);
     setTarefaArrastandoId(null);
-
-    if (idArrastado) {
-      moverTarefa(idArrastado, colunaDestino);
-    }
+    if (idArrastado) moverTarefa(idArrastado, colunaDestino);
   };
 
-  const tarefasDeHoje = hoje ? tarefas.filter((t) => t.data === hoje) : [];
+  const tarefasInternas = useMemo(
+    () => tarefas.filter((t) => t.escopo === 'interna'),
+    [tarefas]
+  );
+  const tarefasClientes = useMemo(
+    () => tarefas.filter((t) => t.escopo === 'cliente'),
+    [tarefas]
+  );
+
+  const tarefasDaAba = abaAtiva === 'interna' ? tarefasInternas : tarefasClientes;
+
+  const tarefasDeHoje = hoje ? tarefasDaAba.filter((t) => t.data === hoje) : [];
   const tarefasAtrasadas = hoje
-    ? tarefas.filter((t) => t.data < hoje && t.status !== 'concluida')
+    ? tarefasDaAba.filter((t) => t.data < hoje && t.status !== 'concluida')
     : [];
   const concluidasHoje = tarefasDeHoje.filter((t) => t.status === 'concluida').length;
   const percentualHoje =
@@ -442,10 +637,14 @@ export default function TarefasKanbanPage() {
   const tarefasFiltradas = useMemo(() => {
     const pesoPrioridade = { alta: 0, media: 1, baixa: 2 };
 
-    return tarefas
+    return tarefasDaAba
       .filter((t) => {
+        if (abaAtiva === 'cliente' && filtroClienteId !== 'todos') {
+          if (t.clienteId !== filtroClienteId) return false;
+        }
         if (filtroPeriodo === 'hoje') return hoje ? t.data === hoje : true;
-        if (filtroPeriodo === 'atrasadas') return hoje ? t.data < hoje && t.status !== 'concluida' : false;
+        if (filtroPeriodo === 'atrasadas')
+          return hoje ? t.data < hoje && t.status !== 'concluida' : false;
         return true;
       })
       .filter((t) => {
@@ -454,6 +653,7 @@ export default function TarefasKanbanPage() {
         return (
           t.titulo.toLowerCase().includes(termo) ||
           (t.descricao && t.descricao.toLowerCase().includes(termo)) ||
+          (t.clienteNome && t.clienteNome.toLowerCase().includes(termo)) ||
           t.categoria.toLowerCase().includes(termo)
         );
       })
@@ -463,7 +663,7 @@ export default function TarefasKanbanPage() {
         }
         return pesoPrioridade[a.prioridade] - pesoPrioridade[b.prioridade];
       });
-  }, [tarefas, filtroPeriodo, busca, hoje]);
+  }, [tarefasDaAba, abaAtiva, filtroClienteId, filtroPeriodo, hoje, busca]);
 
   const badgePrioridade = (p: Tarefa['prioridade']) => {
     if (p === 'alta') return 'bg-red-50 text-red-700 border-red-200';
@@ -501,16 +701,17 @@ export default function TarefasKanbanPage() {
                 <ListTodo size={24} />
               </div>
               <div>
-                <h1 className="text-xl font-bold text-gray-950">Minhas Tarefas</h1>
+                <h1 className="text-xl font-bold text-gray-950">Tarefas & Reuniões</h1>
                 <p className="text-xs text-gray-500">
-                  Quadro pessoal — apenas você visualiza e gerencia suas tarefas aqui.
+                  {abaAtiva === 'interna'
+                    ? 'Agenda interna do dia — o cliente nunca vê tarefas desta aba.'
+                    : 'Tarefas vinculadas a clientes — sincronizadas com o app do cliente.'}
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              {/* Progresso de Hoje */}
-              <div className="bg-white border border-gray-200 rounded-xl px-4 py-2.5 shadow-sm min-w-[220px]">
+              <div className="bg-white border border-gray-200 rounded-xl px-4 py-2.5 shadow-sm min-w-[210px]">
                 <div className="flex items-center justify-between text-xs font-semibold text-gray-600 mb-1">
                   <span className="flex items-center gap-1">
                     <Sparkles size={13} className="text-blue-600" />
@@ -530,6 +731,21 @@ export default function TarefasKanbanPage() {
 
               <button
                 type="button"
+                onClick={() => {
+                  setReuniaoClienteId(clientes[0]?._id || '');
+                  setReuniaoTitulo('Reunião de alinhamento');
+                  setReuniaoData(hoje || getHojeLocal());
+                  setReuniaoHorario('');
+                  setModalReuniaoAberto(true);
+                }}
+                className="flex items-center justify-center gap-2 px-3.5 py-2.5 text-sm font-semibold text-gray-700 bg-white hover:bg-gray-100 border border-gray-200 rounded-xl transition-all cursor-pointer"
+              >
+                <Video size={16} className="text-blue-600" />
+                <span>Marcar Reunião</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => abrirModalNova('a_fazer')}
                 className="flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-all shadow-md shadow-blue-500/10 active:scale-95 cursor-pointer"
               >
@@ -539,10 +755,95 @@ export default function TarefasKanbanPage() {
             </div>
           </div>
 
-          {erro && (
+          {/* Seletor de Frente: Agenda Interna vs Tarefas de Clientes */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="inline-flex bg-white border border-gray-200 p-1 rounded-2xl shadow-sm w-fit">
+              <button
+                type="button"
+                onClick={() => setAbaAtiva('interna')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  abaAtiva === 'interna'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                <Briefcase size={14} />
+                <span>Agenda Interna ({tarefasInternas.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAbaAtiva('cliente')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  abaAtiva === 'cliente'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                <Users size={14} />
+                <span>Tarefas de Clientes ({tarefasClientes.length})</span>
+              </button>
+            </div>
+
+            {abaAtiva === 'cliente' && (
+              <select
+                value={filtroClienteId}
+                onChange={(e) => setFiltroClienteId(e.target.value)}
+                className="px-3.5 py-2 bg-white border border-gray-200 rounded-xl text-xs font-semibold text-gray-800 outline-none focus:border-blue-500 cursor-pointer"
+              >
+                <option value="todos">Todos os clientes vinculados</option>
+                {clientes.map((c) => (
+                  <option key={c._id} value={c._id}>
+                    {c.nome}
+                    {c.nomeEmpresa ? ` (${c.nomeEmpresa})` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {/* Reuniões Marcadas */}
+          {abaAtiva === 'cliente' && reunioes.length > 0 && (
+            <div className="bg-white border border-gray-200 rounded-2xl p-4 shadow-sm space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-gray-500">
+                <Video size={14} className="text-blue-600" />
+                <span>Reuniões marcadas com clientes</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {reunioes
+                  .filter((r) => filtroClienteId === 'todos' || r.clienteId === filtroClienteId)
+                  .map((r) => (
+                    <div
+                      key={r._id}
+                      className="flex items-center justify-between gap-3 p-3 rounded-xl bg-gray-50 border border-gray-200"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-gray-900 truncate">{r.titulo}</p>
+                        <p className="text-[11px] text-gray-500 truncate">
+                          {r.clienteNome} · {formatarDataBR(r.data)}
+                          {r.horario ? ` às ${r.horario}` : ''}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                          r.confirmada
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {r.confirmada && <Check size={11} />}
+                        {r.confirmada ? 'Confirmada' : 'Aguardando'}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+
+          {(erro || avisoSync) && (
             <div className="flex items-center gap-2 p-3.5 text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl">
               <AlertTriangle size={18} className="shrink-0" />
-              <span>{erro}</span>
+              <span>{erro || avisoSync}</span>
             </div>
           )}
 
@@ -573,7 +874,7 @@ export default function TarefasKanbanPage() {
                 <span>Atrasadas</span>
                 {tarefasAtrasadas.length > 0 && (
                   <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
                       filtroPeriodo === 'atrasadas'
                         ? 'bg-white text-red-600'
                         : 'bg-red-100 text-red-700'
@@ -593,7 +894,7 @@ export default function TarefasKanbanPage() {
                     : 'text-gray-600 hover:bg-gray-100'
                 }`}
               >
-                Todas ({tarefas.length})
+                Todas ({tarefasDaAba.length})
               </button>
             </div>
 
@@ -612,7 +913,7 @@ export default function TarefasKanbanPage() {
             </div>
           </div>
 
-          {/* QUADRO KANBAN (3 COLUNAS) */}
+          {/* QUADRO KANBAN */}
           {carregando ? (
             <div className="flex items-center justify-center py-20 text-gray-500 gap-2 text-sm">
               <Loader2 size={20} className="animate-spin text-blue-600" />
@@ -636,7 +937,6 @@ export default function TarefasKanbanPage() {
                       estaEmHover ? coluna.corFundoDrop : 'bg-gray-100/70'
                     }`}
                   >
-                    {/* Cabeçalho da Coluna */}
                     <div className="flex items-center justify-between mb-4 px-1">
                       <div className="flex items-center gap-2">
                         {iconeColuna(coluna.id)}
@@ -658,7 +958,6 @@ export default function TarefasKanbanPage() {
                       </button>
                     </div>
 
-                    {/* Lista de Cards da Coluna */}
                     <div className="space-y-3 flex-1">
                       {cardsDaColuna.length === 0 ? (
                         <div className="border border-dashed border-gray-300 rounded-xl p-8 text-center text-xs text-gray-400">
@@ -684,11 +983,10 @@ export default function TarefasKanbanPage() {
                                 sendoArrastada
                                   ? 'opacity-40 scale-[0.98] border-blue-400'
                                   : atrasada
-                                  ? 'border-red-200 hover:border-red-400'
-                                  : 'border-gray-200 hover:border-blue-400 hover:shadow-md'
+                                    ? 'border-red-200 hover:border-red-400'
+                                    : 'border-gray-200 hover:border-blue-400 hover:shadow-md'
                               }`}
                             >
-                              {/* Topo do Card: Grip + Tags + Ações */}
                               <div className="flex items-start justify-between gap-2 mb-2">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <GripVertical
@@ -705,6 +1003,11 @@ export default function TarefasKanbanPage() {
                                   <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-blue-50 text-blue-700 border border-blue-100">
                                     {tarefa.categoria}
                                   </span>
+                                  {tarefa.escopo === 'cliente' && (
+                                    <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                                      {tarefa.clienteNome || 'Cliente'}
+                                    </span>
+                                  )}
                                 </div>
 
                                 <div className="flex items-center gap-1 shrink-0">
@@ -727,7 +1030,6 @@ export default function TarefasKanbanPage() {
                                 </div>
                               </div>
 
-                              {/* Título e Descrição */}
                               <h3
                                 className={`text-sm font-bold leading-snug ${
                                   tarefa.status === 'concluida'
@@ -744,7 +1046,6 @@ export default function TarefasKanbanPage() {
                                 </p>
                               )}
 
-                              {/* Rodapé do Card: Data/Hora + Setas rápidas de mover */}
                               <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-gray-100">
                                 <div className="flex items-center gap-2.5 text-[11px] text-gray-500">
                                   <span
@@ -764,7 +1065,6 @@ export default function TarefasKanbanPage() {
                                   )}
                                 </div>
 
-                                {/* Botões rápidos para mover coluna */}
                                 <div className="flex items-center gap-1">
                                   {tarefa.status !== 'a_fazer' && (
                                     <button
@@ -815,11 +1115,11 @@ export default function TarefasKanbanPage() {
           )}
         </div>
 
-        {/* MODAL COMPACTO CRIAR / EDITAR TAREFA */}
+        {/* MODAL CRIAR / EDITAR TAREFA */}
         {modalAberto && (
           <div className="fixed inset-0 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4 z-50">
             <div
-              style={{ maxWidth: '460px' }}
+              style={{ maxWidth: '480px' }}
               className="bg-white w-full rounded-2xl border border-gray-200 shadow-2xl overflow-hidden"
             >
               <div className="flex items-center justify-between px-5 py-3.5 border-b border-gray-100 bg-gray-50">
@@ -843,6 +1143,64 @@ export default function TarefasKanbanPage() {
                   </div>
                 )}
 
+                <div className="grid grid-cols-2 gap-2 bg-gray-100 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setEscopoForm('interna')}
+                    className={`py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      escopoForm === 'interna' ? 'bg-slate-900 text-white' : 'text-gray-600'
+                    }`}
+                  >
+                    Agenda Interna
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEscopoForm('cliente')}
+                    className={`py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      escopoForm === 'cliente' ? 'bg-blue-600 text-white' : 'text-gray-600'
+                    }`}
+                  >
+                    Vincular a Cliente
+                  </button>
+                </div>
+
+                {escopoForm === 'cliente' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Cliente *
+                      </label>
+                      <select
+                        required
+                        value={clienteIdForm}
+                        onChange={(e) => setClienteIdForm(e.target.value)}
+                        className="w-full px-2.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-800 outline-none"
+                      >
+                        <option value="">Selecione...</option>
+                        {clientes.map((c) => (
+                          <option key={c._id} value={c._id}>
+                            {c.nome}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Quem executa
+                      </label>
+                      <select
+                        value={responsavelForm}
+                        onChange={(e) => setResponsavelForm(e.target.value as 'voce' | 'gts')}
+                        className="w-full px-2.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-800 outline-none"
+                      >
+                        <option value="voce">Para o cliente (ex.: enviar fotos)</option>
+                        <option value="gts">Equipe GTS</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">
                     Título da Tarefa *
@@ -851,7 +1209,11 @@ export default function TarefasKanbanPage() {
                     type="text"
                     required
                     autoFocus
-                    placeholder="Ex: Enviar proposta comercial para cliente"
+                    placeholder={
+                      escopoForm === 'cliente'
+                        ? 'Ex: Enviar fotos da fachada pelo WhatsApp'
+                        : 'Ex: Revisar proposta comercial'
+                    }
                     value={titulo}
                     onChange={(e) => setTitulo(e.target.value)}
                     className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-sm text-gray-900 focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
@@ -864,7 +1226,7 @@ export default function TarefasKanbanPage() {
                   </label>
                   <textarea
                     rows={2}
-                    placeholder="Observações, links ou checklist rápido..."
+                    placeholder="Observações, links ou instrução para o cliente..."
                     value={descricao}
                     onChange={(e) => setDescricao(e.target.value)}
                     className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-800 focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none resize-none"
@@ -973,6 +1335,101 @@ export default function TarefasKanbanPage() {
                   >
                     {salvando && <Loader2 size={14} className="animate-spin" />}
                     <span>{editandoId ? 'Salvar Alterações' : 'Criar Tarefa'}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* MODAL MARCAR REUNIÃO */}
+        {modalReuniaoAberto && (
+          <div className="fixed inset-0 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+            <div
+              style={{ maxWidth: '440px' }}
+              className="bg-white w-full rounded-2xl border border-gray-200 shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-gray-100 bg-gray-50">
+                <h2 className="text-sm font-bold text-gray-950 flex items-center gap-2">
+                  <Video size={16} className="text-blue-600" />
+                  Marcar Reunião com Cliente
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setModalReuniaoAberto(false)}
+                  className="p-1 hover:bg-gray-200 rounded-lg text-gray-400 hover:text-gray-600 cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <form onSubmit={handleCriarReuniao} className="p-5 space-y-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    Cliente *
+                  </label>
+                  <select
+                    required
+                    value={reuniaoClienteId}
+                    onChange={(e) => setReuniaoClienteId(e.target.value)}
+                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-800 outline-none"
+                  >
+                    <option value="">Selecione...</option>
+                    {clientes.map((c) => (
+                      <option key={c._id} value={c._id}>
+                        {c.nome}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    Título *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={reuniaoTitulo}
+                    onChange={(e) => setReuniaoTitulo(e.target.value)}
+                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-sm text-gray-900 outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">Data</label>
+                    <input
+                      type="date"
+                      value={reuniaoData}
+                      onChange={(e) => setReuniaoData(e.target.value)}
+                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-800 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">Horário</label>
+                    <input
+                      type="time"
+                      value={reuniaoHorario}
+                      onChange={(e) => setReuniaoHorario(e.target.value)}
+                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-800 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-3 border-t border-gray-100">
+                  <button
+                    type="button"
+                    onClick={() => setModalReuniaoAberto(false)}
+                    className="px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100 rounded-xl cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl cursor-pointer"
+                  >
+                    Salvar Reunião
                   </button>
                 </div>
               </form>
